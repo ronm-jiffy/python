@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Hello Sir!",
+  "version": "1.0",
+  "description": "A very simple extension to say hello.",
+  "permissions": [],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}
