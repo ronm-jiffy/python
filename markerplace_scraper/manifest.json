@@ -1,10 +1,20 @@
 {
   "manifest_version": 3,
-  "name": "Hello Sir!",
+  "name": "FB Marketplace Scanner",
   "version": "1.0",
-  "description": "A very simple extension to say hello.",
-  "permissions": [],
+  "description": "Scans Facebook Marketplace pages to extract listing data.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "clipboardWrite"
+  ],
+  "host_permissions": [
+    "*://*.facebook.com/marketplace/*"
+  ],
   "action": {
     "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
   }
 }

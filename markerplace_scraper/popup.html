@@ -1,34 +1,92 @@
 <!DOCTYPE html>
 <html>
 <head>
-  <title>Hello Sir!</title>
+  <title>FB Marketplace Scanner</title>
   <style>
-    /* Minimal styling for the popup */
+    /* Basic styling for the popup */
     body {
-      width: 150px; /* Small fixed width */
-      padding: 10px;
-      font-family: 'Inter', sans-serif;
+      width: 250px; /* Fixed width for the popup */
+      padding: 15px;
+      font-family: 'Inter', sans-serif; /* Using Inter font as per instructions */
+      background-color: #f7fafc; /* Light gray background */
+      border-radius: 8px; /* Rounded corners */
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); /* Subtle shadow */
+    }
+    h3 {
+      color: #2d3748; /* Dark gray text */
+      margin-top: 0;
+      margin-bottom: 15px;
       text-align: center;
-      background-color: #f0f4f8; /* Light background */
-      border-radius: 5px;
+    }
+    .input-group {
+      margin-bottom: 15px;
+      text-align: center;
+    }
+    .input-group label {
+      display: block;
+      margin-bottom: 5px;
+      font-size: 14px;
+      color: #4a5568;
+    }
+    .input-group input[type="number"] {
+      width: 80px;
+      padding: 8px;
+      border: 1px solid #cbd5e0;
+      border-radius: 4px;
+      font-size: 14px;
+      text-align: center;
     }
     button {
-      padding: 10px 15px;
-      background-color: #667eea; /* A nice purple-blue */
+      width: 100%;
+      padding: 12px 15px;
       color: white;
       border: none;
-      border-radius: 5px;
+      border-radius: 6px; /* Rounded button corners */
       cursor: pointer;
-      font-size: 14px;
-      font-weight: bold;
+      font-size: 16px;
+      font-weight: 600;
+      transition: background-color 0.2s ease-in-out; /* Smooth hover effect */
+      box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+      margin-top: 5px; /* Spacing between buttons */
     }
-    button:hover {
-      background-color: #5a67d8; /* Darker on hover */
+    #scanButton {
+      background-color: #4299e1; /* Blue button */
+    }
+    #scanButton:hover {
+      background-color: #3182ce; /* Darker blue on hover */
+    }
+    #stopButton {
+      background-color: #e53e3e; /* Red button */
+      display: none; /* Hidden by default */
+    }
+    #stopButton:hover {
+      background-color: #c53030; /* Darker red on hover */
+    }
+    #downloadButton {
+      background-color: #38a169; /* Green button */
+      display: none; /* Hidden by default */
+    }
+    #downloadButton:hover {
+      background-color: #2f855a; /* Darker green on hover */
+    }
+    .message {
+      margin-top: 15px;
+      text-align: center;
+      color: #4a5568;
+      font-size: 14px;
     }
   </style>
 </head>
 <body>
-  <button id="helloButton">HELLO SIR!</button>
+  <h3>Scan Marketplace Listings</h3>
+  <div class="input-group">
+    <label for="limitInput">Listings to Process:</label>
+    <input type="number" id="limitInput" value="5" min="1">
+  </div>
+  <button id="scanButton">Scan Page</button>
+  <button id="stopButton">Stop Scan</button>
+  <button id="downloadButton">Download JSON</button>
+  <div id="statusMessage" class="message"></div>
   <script src="popup.js"></script>
 </body>
 </html>
