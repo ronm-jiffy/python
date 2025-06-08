@@ -6,13 +6,15 @@
   "permissions": [
     "activeTab",
     "scripting",
-    "clipboardWrite"
+    "clipboardWrite",
+    "sidePanel",
+    "storage"
   ],
   "host_permissions": [
     "*://*.facebook.com/marketplace/*"
   ],
   "action": {
-    "default_popup": "popup.html"
+    // This section is now empty because background.js handles opening the side panel
   },
   "background": {
     "service_worker": "background.js"

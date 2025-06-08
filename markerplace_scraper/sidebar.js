@@ -1,13 +1,15 @@
-// popup.js
-// This script runs when the extension popup is opened.
+// sidebar.js
+// This script runs when the extension sidebar is opened.
 
 const scanButton = document.getElementById('scanButton');
 const stopButton = document.getElementById('stopButton');
 const downloadButton = document.getElementById('downloadButton');
+const copyToClipboardButton = document.getElementById('copyToClipboardButton'); // NEW: Copy button
 const limitInput = document.getElementById('limitInput');
 const statusMessage = document.getElementById('statusMessage');
+const debugModeCheckbox = document.getElementById('debugModeCheckbox');
 
-let lastExtractedData = null; // Store data for download
+let lastExtractedData = null; // Store data for download/copy
 
 // --- Button State Management ---
 function setScanningState(isScanning) {
@@ -15,6 +17,8 @@ function setScanningState(isScanning) {
   scanButton.style.display = isScanning ? 'none' : 'block';
   stopButton.style.display = isScanning ? 'block' : 'none';
   downloadButton.style.display = 'none'; // Hide download button while scanning
+  copyToClipboardButton.style.display = 'none'; // NEW: Hide copy button while scanning
+  debugModeCheckbox.disabled = isScanning; // Disable debug toggle while scanning
   // Status message text will be updated by background.js
 }
 
@@ -23,11 +27,13 @@ function setFinishedState(dataAvailable) {
   scanButton.style.display = 'block';
   stopButton.style.display = 'none';
   downloadButton.style.display = dataAvailable ? 'block' : 'none'; // Show download if data exists
+  copyToClipboardButton.style.display = dataAvailable ? 'block' : 'none'; // NEW: Show copy button if data exists
+  debugModeCheckbox.disabled = false; // Enable debug toggle when finished
   // Status message text will be updated by background.js
 }
 
-// --- Initial State on Popup Load ---
-// Ask background.js for the current state
+// --- Initial State on Sidebar Load ---
+// Ask background.js for the current state when the sidebar is opened
 chrome.runtime.sendMessage({ action: "getStatus" }, (response) => {
   if (chrome.runtime.lastError) {
     console.error('Error getting status from background:', chrome.runtime.lastError);
@@ -42,12 +48,13 @@ chrome.runtime.sendMessage({ action: "getStatus" }, (response) => {
     } else {
       setFinishedState(response.lastExtractedData && response.lastExtractedData.length > 0);
       statusMessage.textContent = response.currentStatusMessage || 'Ready to scan.';
-      lastExtractedData = response.lastExtractedData; // Restore data for download
+      lastExtractedData = response.lastExtractedData; // Restore data for download/copy
     }
-    // Set limit input value from background if available
+    // Set input values from background if available
     if (response.currentLimit) {
         limitInput.value = response.currentLimit;
     }
+    debugModeCheckbox.checked = response.isDebugModeEnabled; // Set debug checkbox state
   } else {
     // If no response, assume initial state
     setFinishedState(false);
@@ -105,8 +112,24 @@ scanButton.addEventListener('click', () => {
 });
 
 stopButton.addEventListener('click', () => {
-  // No need to update status here, background will send an update
   chrome.runtime.sendMessage({ action: "stopScrape" });
+});
+
+copyToClipboardButton.addEventListener('click', () => { // NEW: Copy to clipboard logic
+    if (lastExtractedData) {
+        const dataStr = JSON.stringify(lastExtractedData, null, 2);
+        navigator.clipboard.writeText(dataStr)
+            .then(() => {
+                statusMessage.textContent = `Copied ${lastExtractedData.length} listings to clipboard!`;
+                console.log('Extracted data copied to clipboard.');
+            })
+            .catch(err => {
+                statusMessage.textContent = 'Failed to copy data to clipboard.';
+                console.error('Failed to copy text:', err);
+            });
+    } else {
+        statusMessage.textContent = 'No data to copy.';
+    }
 });
 
 downloadButton.addEventListener('click', () => {
@@ -115,14 +138,13 @@ downloadButton.addEventListener('click', () => {
     const blob = new Blob([dataStr], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
 
-    // Create a temporary link element to trigger the download
     const a = document.createElement('a');
     a.href = url;
-    a.download = `fb_marketplace_listings_${Date.now()}.json`; // Unique filename
+    a.download = `fb_marketplace_listings_${Date.now()}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    URL.revokeObjectURL(url); // Clean up the URL object
+    URL.revokeObjectURL(url);
 
     statusMessage.textContent = `Downloaded ${lastExtractedData.length} listings.`;
   } else {
@@ -130,27 +152,33 @@ downloadButton.addEventListener('click', () => {
   }
 });
 
+// Listener for debug mode checkbox
+debugModeCheckbox.addEventListener('change', () => {
+  chrome.runtime.sendMessage({ action: "toggleDebugMode", enable: debugModeCheckbox.checked }, (response) => {
+      if (chrome.runtime.lastError) {
+          console.error('Error toggling debug mode:', chrome.runtime.lastError);
+      } else {
+          console.log('Debug mode toggle response:', response);
+      }
+  });
+});
+
+
 // --- Message Listener from Background Script ---
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === "scrapeComplete" || request.action === "scrapeStopped") {
-    lastExtractedData = request.listings; // Store data
+    lastExtractedData = request.listings;
+    // The previous clipboard copy logic is now moved to the new copyToClipboardButton handler.
+    // We will just update status message and set buttons here.
     if (lastExtractedData && lastExtractedData.length > 0) {
-      // Also copy to clipboard for convenience
-      navigator.clipboard.writeText(JSON.stringify(lastExtractedData, null, 2))
-        .then(() => {
-          statusMessage.textContent = `${request.action === "scrapeComplete" ? 'Finished!' : 'Stopped!' } Copied ${lastExtractedData.length} listings to clipboard.`;
-          console.log('Extracted data copied to clipboard and ready for download:', lastExtractedData);
-        })
-        .catch(err => {
-          statusMessage.textContent = `${request.action === "scrapeComplete" ? 'Finished!' : 'Stopped!' } Failed to copy to clipboard.`;
-          console.error('Failed to copy text:', err);
-        });
+      statusMessage.textContent = `${request.action === "scrapeComplete" ? 'Finished!' : 'Stopped!' } ${lastExtractedData.length} listings found.`;
+      console.log('Extracted data ready for copy/download:', lastExtractedData);
     } else {
       statusMessage.textContent = `${request.action === "scrapeComplete" ? 'Finished!' : 'Stopped!' } No listings found or scrape failed.`;
       console.warn('Scrape complete/stopped, but no listings or error occurred.');
     }
-    setFinishedState(lastExtractedData && lastExtractedData.length > 0); // Update button state
-    sendResponse({ status: "received" }); // Acknowledge receipt
+    setFinishedState(lastExtractedData && lastExtractedData.length > 0);
+    sendResponse({ status: "received" });
   } else if (request.action === "updateStatus") {
     statusMessage.textContent = request.message;
   }

@@ -3,13 +3,13 @@
 <head>
   <title>FB Marketplace Scanner</title>
   <style>
-    /* Basic styling for the popup */
+    /* Basic styling for the sidebar */
     body {
-      width: 250px; /* Fixed width for the popup */
+      width: 250px; /* Fixed width for the sidebar */
       padding: 15px;
       font-family: 'Inter', sans-serif; /* Using Inter font as per instructions */
       background-color: #f7fafc; /* Light gray background */
-      border-radius: 8px; /* Rounded corners */
+      border-radius: 8px; /* Rounded corners - might not be visible in sidebar directly */
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1); /* Subtle shadow */
     }
     h3 {
@@ -35,6 +35,16 @@
       border-radius: 4px;
       font-size: 14px;
       text-align: center;
+    }
+    .debug-toggle {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        margin-bottom: 15px;
+    }
+    .debug-toggle label {
+        margin-left: 8px;
+        margin-bottom: 0;
     }
     button {
       width: 100%;
@@ -69,6 +79,13 @@
     #downloadButton:hover {
       background-color: #2f855a; /* Darker green on hover */
     }
+    #copyToClipboardButton { /* NEW STYLE for copy button */
+        background-color: #63b3ed; /* Lighter blue */
+        display: none; /* Hidden by default */
+    }
+    #copyToClipboardButton:hover {
+        background-color: #4299e1; /* Darker lighter blue */
+    }
     .message {
       margin-top: 15px;
       text-align: center;
@@ -83,10 +100,15 @@
     <label for="limitInput">Listings to Process:</label>
     <input type="number" id="limitInput" value="5" min="1">
   </div>
+  <div class="debug-toggle">
+    <input type="checkbox" id="debugModeCheckbox">
+    <label for="debugModeCheckbox">Keep tabs open (Debug)</label>
+  </div>
   <button id="scanButton">Scan Page</button>
   <button id="stopButton">Stop Scan</button>
+  <button id="copyToClipboardButton">Copy to Clipboard</button> <!-- NEW BUTTON -->
   <button id="downloadButton">Download JSON</button>
   <div id="statusMessage" class="message"></div>
-  <script src="popup.js"></script>
+  <script src="sidebar.js"></script>
 </body>
 </html>

@@ -2,87 +2,81 @@
 import json
 import pyperclip
 import requests
-from bs4 import BeautifulSoup
 import re
 from datetime import datetime
-import os  # For checking file existence
+import os
+import time
 
-# --- Configuration (can be expanded later) ---
-HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
-}
-
-# NEW: Configure the input file path here.
+# --- Configuration ---
 # Set to a string like 'my_listings.json' to read from a file.
 # Leave as None or an empty string '' to read from the clipboard.
-#INPUT_FILE_PATH = None  # Set to None or '' to use clipboard, e.g., 'my_listings.json'
 INPUT_FILE_PATH = r"C:\Python\markerplace_scraper\test_listing.json"
 
+# --- NEW: Configure the base directory for downloaded images ---
+# Set this to the path where you want the 'downloaded_listing_images' folder to be created.
+# Example for Windows: r'C:\Users\YourUser\Documents\FB_Scanner_Images'
+# Example for macOS/Linux: '/Users/YourUser/Documents/FB_Scanner_Images'
+# If None, a 'downloaded_listing_images' folder will be created in the script's directory.
+DOWNLOADED_IMAGES_BASE_DIR = r"C:\Python\markerplace_scraper\downloaded_images"
 
-def get_listing_details_from_url(listing_url):
+# The actual directory where images will be saved, created within the base dir
+IMAGES_SAVE_DIR_NAME = 'downloaded_listing_images'
+
+
+def download_image(image_url, listing_title, image_index):
     """
-    Fetches the given URL and extracts the full description and all image URLs.
+    Downloads an image from a URL and saves it locally.
+    Returns the local path to the downloaded image.
     """
-    print(f"[{datetime.now()}] Fetching details from: {listing_url}")
+    if not image_url:
+        return None
+
+    # Determine the actual directory to save images
+    if DOWNLOADED_IMAGES_BASE_DIR:
+        final_download_dir = os.path.join(DOWNLOADED_IMAGES_BASE_DIR, IMAGES_SAVE_DIR_NAME)
+    else:
+        # If no base dir specified, use script's current directory + save dir name
+        final_download_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), IMAGES_SAVE_DIR_NAME)
+
+    os.makedirs(final_download_dir, exist_ok=True)  # Ensure the directory exists
+
+    # Sanitize title for filename
+    # Remove invalid characters and truncate to avoid excessively long names
+    safe_title = re.sub(r'[\\/:*?"<>|]', '_', listing_title)
+    safe_title = safe_title.replace('\n', '_').strip()
+    if not safe_title:  # Fallback if title becomes empty after sanitization
+        safe_title = "unnamed_listing"
+    safe_title = safe_title[:100]  # Limit length
+
+    # Extract file extension from URL if possible, otherwise default to .jpg
+    ext = os.path.splitext(image_url.split('?')[0])[-1]  # Gets extension from URL, removes query params
+    if not ext or len(ext) > 5:  # Basic check for valid extension
+        ext = '.jpg'
+
+    filename = f"{safe_title}_{image_index}{ext}"
+    filepath = os.path.join(final_download_dir, filename)
+
     try:
-        response = requests.get(listing_url, headers=HEADERS, timeout=10)
-        response.raise_for_status()
+        # Use requests to download the image. This is fine for CDN-hosted images.
+        response = requests.get(image_url, stream=True, timeout=10)
+        response.raise_for_status()  # Raise an HTTPError for bad responses (4xx or 5xx)
 
-        soup = BeautifulSoup(response.text, 'html.parser')
-
-        full_description = "N/A"
-        all_image_urls = []
-
-        # --- Extract Full Description ---
-        # IMPORTANT: You will likely need to inspect an individual listing page's HTML to find this.
-        # Look for a div/span that contains the full text description.
-        # Common patterns: div[data-testid="marketplace_listing_description"], or a div with specific text content.
-        # Example selector (often needs adjustment for current FB HTML):
-        description_element = soup.find('div', {'data-testid': 'marketplace_listing_description'})
-        if description_element:
-            full_description = description_element.get_text(separator='\n', strip=True)
-            print(f"[{datetime.now()}] Found description (first 200 chars): {full_description[:200]}...")
-        else:
-            print(f"[{datetime.now()}] No specific description element found. Trying generic text blocks.")
-            # Fallback: look for large text blocks that might be the description
-            # These class names are still volatile, but common patterns for text blocks
-            potential_descriptions = soup.find_all('div', class_=lambda x: x and 'x1lli2ws' in x and 'x1n2onr6' in x)
-            for pd in potential_descriptions:
-                text = pd.get_text(separator='\n', strip=True)
-                # Heuristics: text is long enough, not obviously a price/location/title
-                if len(text) > 100 and len(
-                        text) < 2000 and "price" not in text.lower() and "location" not in text.lower():
-                    full_description = text
-                    print(
-                        f"[{datetime.now()}] Found generic description (first 200 chars): {full_description[:200]}...")
-                    break
-            if full_description == "N/A":
-                print(f"[{datetime.now()}] Generic description not found.")
-
-        # --- Extract All Image URLs ---
-        # Look for <img> tags. They might be in a carousel, or hidden.
-        # Common pattern: img tags with src starting with https://scontent.
-        image_elements = soup.find_all('img', src=re.compile(r'^https://scontent\.'))
-        for img in image_elements:
-            src = img.get('src')
-            if src and "scontent" in src:  # Basic validation
-                all_image_urls.append(src)
-
-        print(f"[{datetime.now()}] Found {len(all_image_urls)} image URLs.")
-
-        return {
-            "full_description": full_description,
-            "all_image_urls": all_image_urls
-        }
-
+        with open(filepath, 'wb') as out_file:
+            for chunk in response.iter_content(chunk_size=8192):
+                out_file.write(chunk)
+        print(f"[{datetime.now()}] Downloaded image to: {filepath}")
+        return filepath
     except requests.exceptions.RequestException as e:
-        print(f"[{datetime.now()}] Error fetching URL {listing_url}: {e}")
+        print(f"[{datetime.now()}] Error downloading image {image_url}: {e}")
+        return None
+    except Exception as e:
+        print(f"[{datetime.now()}] An unexpected error occurred during image download: {e}")
         return None
 
 
-def process_listings_data(listings_data,listing_index=0):
+def process_listings_data(listings_data):
     """
-    Processes a list of listings and analyzes the first one in detail.
+    Processes a list of listings, downloads images, and prepares for AI analysis.
     """
     if not isinstance(listings_data, list) or not listings_data:
         print(f"[{datetime.now()}] No listings data provided or data is empty.")
@@ -90,35 +84,42 @@ def process_listings_data(listings_data,listing_index=0):
 
     print(f"[{datetime.now()}] Successfully loaded {len(listings_data)} listings.")
 
-    # --- Analyze the first listing ---
-    first_listing = listings_data[listing_index]
-    print(f"\n[{datetime.now()}] Analyzing the first listing:")
-    print(f"  Title: {first_listing.get('title', 'N/A')}")
-    print(f"  Link: {first_listing.get('link', 'N/A')}")
+    # --- Iterate and analyze all listings ---
+    for i, listing in enumerate(listings_data):
+        print(f"\n[{datetime.now()}] Processing listing {i + 1}/{len(listings_data)}:")
+        print(f"  Title: {listing.get('title', 'N/A')}")
+        print(f"  Link: {listing.get('link', 'N/A')}")
+        print(f"  Price: {listing.get('price', 'N/A')}")
+        print(f"  Location: {listing.get('location', 'N/A')}")
+        print(f"  Full Description:\n{listing.get('fullDescription', 'N/A')}")
 
-    if first_listing.get('link') and "marketplace/item/" in first_listing['link']:
-        detailed_info = get_listing_details_from_url(first_listing['link'])
-        if detailed_info:
-            print("\n--- Detailed Information from Listing Page ---")
-            print(f"Full Description:\n{detailed_info['full_description']}")
-            print(f"\nAll Image URLs ({len(detailed_info['all_image_urls'])} found):")
-            for url in detailed_info['all_image_urls'][:5]:  # Print first 5 image URLs
-                print(f"- {url}")
-            if len(detailed_info['all_image_urls']) > 5:
-                print(f"...and {len(detailed_info['all_image_urls']) - 5} more images.")
-            print("--------------------------------------------\n")
-        else:
-            print(f"[{datetime.now()}] Failed to get detailed info for {first_listing['link']}")
-    else:
-        print(f"[{datetime.now()}] First listing does not have a valid 'marketplace/item/' link for detailed analysis.")
+        local_image_paths = []
+        # Download all images provided by the frontend
+        for img_idx, img_url in enumerate(listing.get('allImageUrls', [])):
+            if img_url:
+                local_path = download_image(img_url, listing.get('title', f"listing_{i}"), img_idx)
+                if local_path:
+                    local_image_paths.append(local_path)
+            time.sleep(0.1)  # Small delay between image downloads
+
+        listing['localImagePaths'] = local_image_paths
+        print(f"[{datetime.now()}] Saved {len(local_image_paths)} images locally for this listing.")
+
+        # --- AI ANALYSIS WILL GO HERE ---
+        # Next steps:
+        # 1. OCR on images (especially for price if not in text, or text on game covers)
+        # 2. Image Recognition (for game covers)
+        # 3. Geo-spatial analysis (for location)
+        # 4. Filtering and notification
+
+        print("--------------------------------------------\n")
+        time.sleep(0.5)  # Small delay between processing listings
 
 
 if __name__ == "__main__":
-    # Removed argparse
     listings_to_process = None
 
     if INPUT_FILE_PATH:
-        # Read from file
         file_path = INPUT_FILE_PATH
         if not os.path.exists(file_path):
             print(f"[{datetime.now()}] Error: File not found at '{file_path}'")
@@ -132,7 +133,6 @@ if __name__ == "__main__":
             except Exception as e:
                 print(f"[{datetime.now()}] An error occurred reading file '{file_path}': {e}")
     else:
-        # Read from clipboard
         print(f"[{datetime.now()}] No file path specified. Attempting to read listings from clipboard...")
         try:
             clipboard_content = pyperclip.paste()
@@ -147,7 +147,6 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"[{datetime.now()}] An unexpected error occurred while reading clipboard: {e}")
 
-    # Now process the data, whether it came from a file or clipboard
     if listings_to_process:
         process_listings_data(listings_to_process)
     else:
