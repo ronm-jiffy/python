@@ -1,0 +1,16 @@
+# config.yaml
+
+# Folder containing reference images of the target face(s)
+reference_folder: "reference_faces"
+
+# Image processing
+image_source_folder: "C:\face recognision maayan\google_drive"
+image_match_output_folder: "C:\temp\match"
+image_maybe_output_folder: "C:\temp\maybe"
+
+# Video processing
+video_source_folder: "C:\face recognision maayan\google_drive"
+video_match_output_folder: "C:\temp\video"
+
+# Frame processing settings
+frame_interval: 30  # Number of frames to skip between checks (approx. 1 second for 30fps)
