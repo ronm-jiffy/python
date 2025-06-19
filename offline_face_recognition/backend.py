@@ -33,8 +33,9 @@ def load_reference_faces(reference_folder: str):
 def estimate_image_analysis_time(image_folder: str):
     image_files = list(Path(image_folder).rglob("*.jpg"))
     estimated_per_image = 0.25
-    print(f"[INFO] Found {len(image_files)} images to analyze.")
-    return len(image_files) * estimated_per_image
+    images_estimate = float(len(image_files)) * estimated_per_image
+    print(f"[INFO] Found {len(image_files)} images to analyze, ~{images_estimate}")
+    return images_estimate, len(image_files)
 
 def estimate_video_analysis_time(source_folder: str, frame_interval: int):
     total_frames_to_check = 0
@@ -60,7 +61,7 @@ def estimate_video_analysis_time(source_folder: str, frame_interval: int):
 
     est_seconds = total_frames_to_check * 0.4
     print(f"[INFO] Estimated {total_frames_to_check} frames to analyze, ~{int(est_seconds)} seconds")
-    return est_seconds
+    return est_seconds, total_frames_to_check
 
 def confirm_or_abort(estimated_seconds):
     minutes = estimated_seconds / 60
@@ -78,8 +79,7 @@ def process_images(config, reference_encodings, progress_callback: Callable = No
     maybe_folder.mkdir(parents=True, exist_ok=True)
 
     for image_file in tqdm(source.rglob("*.jpg")):
-        if progress_callback:
-            progress_callback(f"Scanning image: {image_file.name}")
+
 
         image = face_recognition.load_image_file(image_file)
         boxes = face_recognition.face_locations(image)
@@ -91,6 +91,8 @@ def process_images(config, reference_encodings, progress_callback: Callable = No
             min_dist = min(distances)
             match_threshold = float(config.get('match_threshold', 0.35))
             maybe_threshold = float(config.get('maybe_threshold', 0.6))
+            if progress_callback:
+                progress_callback(f"Scanned image: {image_file.name}: distance={min_dist:.2f}")
 
             if min_dist < match_threshold:
                 shutil.copy(image_file, match_folder / image_file.name)
@@ -149,8 +151,8 @@ def main():
     config = load_config(config_file)
     reference_encodings = load_reference_faces(config['reference_folder'])
 
-    image_time = estimate_image_analysis_time(config['input_folder'])
-    video_time = estimate_video_analysis_time(config['input_folder'], int(config.get('frame_interval', 30)))
+    image_time, imageslen = estimate_image_analysis_time(config['input_folder'])
+    video_time, frameslen = estimate_video_analysis_time(config['input_folder'], int(config.get('frame_interval', 30)))
     total_est = image_time + video_time
 
     print(f"\n[SUMMARY] Estimated time:")
@@ -163,7 +165,7 @@ def main():
     process_images(config, reference_encodings)
     process_videos(config, reference_encodings)
 
-def main_with_progress(config, progress_callback: Callable = None, percent_callback: Callable = None):
+def main_with_progress(config, progress_callback: Callable = None):
     reference_encodings = load_reference_faces(config['reference_folder'])
 
     image_files = list(Path(config['input_folder']).rglob("*.jpg"))
@@ -173,11 +175,10 @@ def main_with_progress(config, progress_callback: Callable = None, percent_callb
 
     def wrapped_callback(msg):
         nonlocal current_step
-        if progress_callback:
-            progress_callback(msg)
         current_step += 1
-        if percent_callback and total_steps > 0:
-            percent_callback(int((current_step / total_steps) * 100))
+        progress_callback(msg=msg,percent=int((current_step / total_steps) * 100))
+
+
 
     process_images(config, reference_encodings, progress_callback=wrapped_callback)
     process_videos(config, reference_encodings, progress_callback=wrapped_callback)

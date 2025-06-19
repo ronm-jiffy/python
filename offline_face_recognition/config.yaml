@@ -1,8 +1,8 @@
 frame_interval: 30
 input_folder: C:/temp/אוקטובר
-match_folder: C:\Python\offline_face_recognition\match
+match_folder: C:/temp/match
 match_threshold: 0.35
-maybe_folder: C:\Python\offline_face_recognition\maybe
+maybe_folder: C:/temp/maybe
 maybe_threshold: 0.6
 reference_folder: C:/face recognision maayan/reference_faces
-video_match_folder: C:\Python\offline_face_recognition\video_match
+video_match_folder: C:/temp/video_match

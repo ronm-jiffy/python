@@ -3,7 +3,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import os
 import threading
 import yaml
-from backend import main_with_progress, load_config
+from backend import main_with_progress, load_config, estimate_image_analysis_time, estimate_video_analysis_time
 
 CONFIG_FILE = "config.yaml"
 
@@ -42,6 +42,7 @@ def show_log_window():
     log_text.pack(padx=10, pady=5)
 
     class LogInterface:
+
         def write_log(self, msg):
             log_text.configure(state='normal')
             log_text.insert(tk.END, msg + "\n")
@@ -73,11 +74,19 @@ def start_processing():
             log_win = show_log_window()
             log_win.write_log("Starting processing...")
 
-            def write_log(msg):
-                log_win.write_log(msg)
+            def write_log(msg=None,percent=None):
+                if msg is not None:
+                    log_win.write_log(msg)
+                if percent is not None:
+                    log_win.set_progress(percent)
 
-            def update_progress(val):
-                log_win.set_progress(val)
+            est_img, imageslen = estimate_image_analysis_time(config['input_folder'])
+            est_vid, framelen = estimate_video_analysis_time(config['input_folder'], config.get('frame_interval', 30))
+            total_est = est_img + est_vid
+
+            proceed = messagebox.askyesno("Confirm", f"Estimated time for {imageslen} images and {framelen} video frames\nis {total_est:.1f} seconds. Continue?")
+            if not proceed:
+                return
 
             main_with_progress(config, progress_callback=write_log)
             write_log("Done.")
