@@ -1,0 +1,145 @@
+import tkinter as tk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
+import os
+import threading
+import yaml
+from backend import main_with_progress, load_config
+
+CONFIG_FILE = "config.yaml"
+
+def load_existing_or_default_config():
+    if os.path.exists(CONFIG_FILE):
+        try:
+            with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+                return yaml.safe_load(f)
+        except:
+            pass
+    return {
+        'input_folder': "",
+        'reference_folder': "./reference",
+        'match_folder': "./match",
+        'maybe_folder': "./maybe",
+        'video_match_folder': "./video_match",
+        'match_threshold': 0.35,
+        'maybe_threshold': 0.6,
+        'frame_interval': 30
+    }
+
+def save_config(path, config):
+    with open(path, "w", encoding="utf-8") as f:
+        yaml.dump(config, f, allow_unicode=True)
+
+def show_log_window():
+    log_window = tk.Toplevel()
+    log_window.title("Processing Log")
+    log_window.geometry("700x400")
+
+    progress_var = tk.IntVar()
+    progress_bar = ttk.Progressbar(log_window, maximum=100, variable=progress_var)
+    progress_bar.pack(fill="x", padx=10, pady=5)
+
+    log_text = scrolledtext.ScrolledText(log_window, width=80, height=25, state='disabled')
+    log_text.pack(padx=10, pady=5)
+
+    class LogInterface:
+        def write_log(self, msg):
+            log_text.configure(state='normal')
+            log_text.insert(tk.END, msg + "\n")
+            log_text.see(tk.END)
+            log_text.configure(state='disabled')
+            log_window.update()
+
+        def set_progress(self, percent):
+            progress_var.set(percent)
+            log_window.update()
+
+    return LogInterface()
+
+def start_processing():
+    def threaded_run():
+        try:
+            config = {
+                'input_folder': input_folder.get(),
+                'reference_folder': reference_folder.get(),
+                'match_folder': match_folder.get(),
+                'maybe_folder': maybe_folder.get(),
+                'video_match_folder': video_match_folder.get(),
+                'match_threshold': float(match_thresh.get()),
+                'maybe_threshold': float(maybe_thresh.get()),
+                'frame_interval': int(frame_interval.get()),
+            }
+            save_config(CONFIG_FILE, config)
+
+            log_win = show_log_window()
+            log_win.write_log("Starting processing...")
+
+            def write_log(msg):
+                log_win.write_log(msg)
+
+            def update_progress(val):
+                log_win.set_progress(val)
+
+            main_with_progress(config, progress_callback=write_log)
+            write_log("Done.")
+        except Exception as e:
+            messagebox.showerror("Error", f"Processing failed: {e}")
+
+    threading.Thread(target=threaded_run).start()
+
+def browse_dir(entry):
+    folder = filedialog.askdirectory()
+    if folder:
+        entry.delete(0, tk.END)
+        entry.insert(0, folder)
+
+# Load defaults
+config = load_existing_or_default_config()
+
+root = tk.Tk()
+root.title("Face & Video Classifier Config")
+root.geometry("600x400")
+
+fields = [
+    ("Input Folder", 'input_folder'),
+    ("Reference Folder", 'reference_folder'),
+    ("Match Output Folder", 'match_folder'),
+    ("Maybe Output Folder", 'maybe_folder'),
+    ("Video Match Folder", 'video_match_folder')
+]
+
+entries = {}
+
+for i, (label, key) in enumerate(fields):
+    tk.Label(root, text=label).grid(row=i, column=0, sticky='e', padx=5, pady=5)
+    entry = tk.Entry(root, width=50)
+    entry.insert(0, config.get(key, ''))
+    entry.grid(row=i, column=1, padx=5, pady=5)
+    btn = tk.Button(root, text="Browse", command=lambda e=entry: browse_dir(e))
+    btn.grid(row=i, column=2, padx=5, pady=5)
+    entries[key] = entry
+
+input_folder = entries['input_folder']
+reference_folder = entries['reference_folder']
+match_folder = entries['match_folder']
+maybe_folder = entries['maybe_folder']
+video_match_folder = entries['video_match_folder']
+
+tk.Label(root, text="Match Threshold").grid(row=6, column=0, sticky='e', padx=5)
+match_thresh = tk.Scale(root, from_=0.0, to=1.0, resolution=0.01, orient=tk.HORIZONTAL, length=200)
+match_thresh.set(config.get('match_threshold', 0.35))
+match_thresh.grid(row=6, column=1, padx=5, pady=5)
+
+tk.Label(root, text="Maybe Threshold").grid(row=7, column=0, sticky='e', padx=5)
+maybe_thresh = tk.Scale(root, from_=0.0, to=1.0, resolution=0.01, orient=tk.HORIZONTAL, length=200)
+maybe_thresh.set(config.get('maybe_threshold', 0.6))
+maybe_thresh.grid(row=7, column=1, padx=5, pady=5)
+
+tk.Label(root, text="Frame Interval").grid(row=8, column=0, sticky='e', padx=5)
+frame_interval = tk.Entry(root, width=10)
+frame_interval.insert(0, str(config.get('frame_interval', 30)))
+frame_interval.grid(row=8, column=1, sticky='w', padx=5, pady=5)
+
+run_btn = tk.Button(root, text="Run Processing", command=start_processing)
+run_btn.grid(row=9, column=1, pady=20)
+
+root.mainloop()

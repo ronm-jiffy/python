@@ -1,16 +1,8 @@
-# config.yaml
-
-# Folder containing reference images of the target face(s)
-reference_folder: "reference_faces"
-
-# Image processing
-image_source_folder: "C:\face recognision maayan\google_drive"
-image_match_output_folder: "C:\temp\match"
-image_maybe_output_folder: "C:\temp\maybe"
-
-# Video processing
-video_source_folder: "C:\face recognision maayan\google_drive"
-video_match_output_folder: "C:\temp\video"
-
-# Frame processing settings
-frame_interval: 30  # Number of frames to skip between checks (approx. 1 second for 30fps)
+frame_interval: 30
+input_folder: C:/temp/אוקטובר
+match_folder: C:\Python\offline_face_recognition\match
+match_threshold: 0.35
+maybe_folder: C:\Python\offline_face_recognition\maybe
+maybe_threshold: 0.6
+reference_folder: C:/face recognision maayan/reference_faces
+video_match_folder: C:\Python\offline_face_recognition\video_match
