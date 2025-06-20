@@ -11,6 +11,9 @@ import time
 
 MAX_DIMENSION = 800   # maximum image size - to improve speed
 
+video_extensions = ('.mp4', '.avi', '.mov', '.mkv')
+image_extensions = ('.jpg', '.jpeg', '.png', '.bmp', '.tiff')
+
 
 
 def load_config(config_path='config.yaml'):
@@ -34,8 +37,8 @@ def load_reference_faces(reference_folder: str):
         sys.exit(1)
     return encodings
 
-def estimate_image_analysis_time(image_folder: str):
-    image_files = list(Path(image_folder).rglob("*.jpg"))
+def estimate_image_analysis_time(source_folder: str):
+    image_files = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in image_extensions]
     estimated_per_image = 1
     images_estimate = float(len(image_files)) * estimated_per_image
     print(f"[INFO] Found {len(image_files)} images to analyze, ~{images_estimate}")
@@ -43,7 +46,7 @@ def estimate_image_analysis_time(image_folder: str):
 
 def estimate_video_analysis_time(source_folder: str, frame_interval: int):
     total_frames_to_check = 0
-    video_paths = list(Path(source_folder).rglob("*.mp4"))
+    video_paths = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in video_extensions]
     print(f"[INFO] Found {len(video_paths)} video files to scan...")
 
     for video_path in video_paths:
@@ -80,8 +83,9 @@ def process_images(config, reference_encodings, log_callback=None, progress_call
     maybe_folder = Path(config['maybe_folder'])
     match_folder.mkdir(parents=True, exist_ok=True)
     maybe_folder.mkdir(parents=True, exist_ok=True)
+    image_files = [p for p in Path(config['input_folder']).rglob("*") if p.suffix.lower() in image_extensions]
 
-    for image_file in tqdm(source.rglob("*.jpg")):
+    for image_file in tqdm(image_files):
         t0=time.time()
 
         image_large = face_recognition.load_image_file(image_file)
@@ -112,13 +116,13 @@ def process_images(config, reference_encodings, log_callback=None, progress_call
 
 
 def process_videos(config, reference_encodings, log_callback=None, progress_callback=None):
-    source = Path(config['input_folder'])
+    source_folder = Path(config['input_folder'])
     output = Path(config['video_match_folder'])
     output.mkdir(parents=True, exist_ok=True)
     result_stats = []
     FRAME_INTERVAL = int(config.get('frame_interval', 30))
-
-    for video_file in tqdm(list(source.rglob("*.mp4"))):
+    video_paths = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in video_extensions]
+    for video_file in tqdm(video_paths):
         t0=time.time()
         cap = cv2.VideoCapture(str(video_file))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))

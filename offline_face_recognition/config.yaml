@@ -1,5 +1,5 @@
 frame_interval: 30
-input_folder: C:/temp/tmp_input
+input_folder: C:/face recognision maayan/google_drive
 match_folder: C:/temp/match
 match_threshold: 0.5
 maybe_folder: C:/temp/maybe

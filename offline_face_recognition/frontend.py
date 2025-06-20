@@ -8,6 +8,22 @@ from backend import main_with_progress, load_config, estimate_image_analysis_tim
 import time
 CONFIG_FILE = "config.yaml"
 
+
+def format_seconds(seconds: int) -> str:
+    seconds = int(seconds)
+    if seconds < 60:
+        return f"{seconds} seconds"
+    elif seconds < 3600:
+        minutes = seconds // 60
+        sec = seconds % 60
+        return f"{minutes}:{sec:02d} minutes"
+    else:
+        hours = seconds // 3600
+        minutes = (seconds % 3600) // 60
+        sec = seconds % 60
+        return f"{hours}:{minutes:02d}:{sec:02d} hours"
+
+
 def load_existing_or_default_config():
     if os.path.exists(CONFIG_FILE):
         try:
@@ -129,7 +145,7 @@ def start_processing():
             est_vid, framelen = estimate_video_analysis_time(config['input_folder'], config.get('frame_interval', 30))
             total_est = est_img + est_vid
             total_steps = imageslen + framelen
-            proceed = messagebox.askyesno("Confirm", f"Estimated time for {imageslen} images and {framelen} video frames\nis {total_est:.1f} seconds. Continue?")
+            proceed = messagebox.askyesno("Confirm", f"Estimated time for {imageslen} images and {framelen} video frames\nis {format_seconds(total_est)}. Continue?")
             if not proceed:
                 return
 
