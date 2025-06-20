@@ -3,6 +3,7 @@ from tkinter import filedialog, messagebox, scrolledtext, ttk
 import os
 import threading
 import yaml
+import pyperclip
 from backend import main_with_progress, load_config, estimate_image_analysis_time, estimate_video_analysis_time
 
 CONFIG_FILE = "config.yaml"
@@ -32,7 +33,7 @@ def save_config(path, config):
 def show_log_window():
     log_window = tk.Toplevel()
     log_window.title("Processing Log")
-    log_window.geometry("700x400")
+    log_window.geometry("700x500")
 
     progress_var = tk.IntVar()
     progress_bar = ttk.Progressbar(log_window, maximum=100, variable=progress_var)
@@ -41,9 +42,16 @@ def show_log_window():
     log_text = scrolledtext.ScrolledText(log_window, width=80, height=25, state='disabled')
     log_text.pack(padx=10, pady=5)
 
+    def copy_log_to_clipboard():
+        text = log_text.get("1.0", tk.END).strip()
+        pyperclip.copy(text)
+
+    copy_button = tk.Button(log_window, text="Copy Log", command=copy_log_to_clipboard)
+    copy_button.pack(pady=5)
+
     class LogInterface:
 
-        def write_log(self, msg):
+        def write_log(self, msg, tag=None):
             log_text.configure(state='normal')
             log_text.insert(tk.END, msg + "\n")
             log_text.see(tk.END)
