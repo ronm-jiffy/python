@@ -54,12 +54,11 @@ def estimate_video_analysis_time(source_folder: str, frame_interval: int):
                 continue
 
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30
+            cap.release()
             est_frames = int(frame_count // frame_interval)
 
             print(f"[DEBUG] {video_path.name}: {frame_count} frames, ~{est_frames} to analyze")
             total_frames_to_check += est_frames
-            cap.release()
         except Exception as e:
             print(f"[ERROR] While analyzing {video_path}: {e}")
 
@@ -75,7 +74,7 @@ def confirm_or_abort(estimated_seconds):
         print("Aborted by user.")
         sys.exit(0)
 
-def process_images(config, reference_encodings, progress_callback: Callable = None):
+def process_images(config, reference_encodings, log_callback=None, progress_callback=None):
     source = Path(config['input_folder'])
     match_folder = Path(config['match_folder'])
     maybe_folder = Path(config['maybe_folder'])
@@ -99,8 +98,6 @@ def process_images(config, reference_encodings, progress_callback: Callable = No
             min_dist = min(distances)
             match_threshold = float(config.get('match_threshold', 0.35))
             maybe_threshold = float(config.get('maybe_threshold', 0.6))
-            if progress_callback:
-                progress_callback(f"Scanned image: {image_file.name}: distance={min_dist:.3f}  took: {time.time()-t0}")
 
             if min_dist < match_threshold:
                 shutil.copy(image_file, match_folder / image_file.name)
@@ -108,8 +105,13 @@ def process_images(config, reference_encodings, progress_callback: Callable = No
             elif min_dist < maybe_threshold:
                 shutil.copy(image_file, maybe_folder / image_file.name)
                 break
+        if progress_callback:
+            log_callback(msg=f"Scanned image: {image_file.name}: distance={min_dist:.3f}  took: {time.time() - t0:.1f}")
+            progress_callback()
 
-def process_videos(config, reference_encodings, progress_callback: Callable = None):
+
+
+def process_videos(config, reference_encodings, log_callback=None, progress_callback=None):
     source = Path(config['input_folder'])
     output = Path(config['video_match_folder'])
     output.mkdir(parents=True, exist_ok=True)
@@ -129,8 +131,6 @@ def process_videos(config, reference_encodings, progress_callback: Callable = No
             if not ret:
                 break
             if idx % FRAME_INTERVAL == 0:
-                if progress_callback:
-                    progress_callback()
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).copy()
                 boxes = face_recognition.face_locations(rgb)
                 encodings = face_recognition.face_encodings(rgb, boxes)
@@ -139,10 +139,13 @@ def process_videos(config, reference_encodings, progress_callback: Callable = No
                     if len(distances) > 0 and min(distances) < match_threshold:
                         matched_frames.append(idx)
                         break
+                if progress_callback:
+                    progress_callback()
             idx += 1
+
         cap.release()
-        if progress_callback:
-            progress_callback(f"Processing video: {video_file.name} total frames={total_frames}  took: {time.time()-t0}")
+        if log_callback:
+            log_callback(f"Processed video: {video_file.name} total frames={total_frames}  took: {time.time()-t0:.1f}")
 
         if matched_frames:
             out_path = output / video_file.name
@@ -178,21 +181,38 @@ def main():
 def main_with_progress(config, progress_callback: Callable = None, total_steps=None):
     reference_encodings = load_reference_faces(config['reference_folder'])
 
-    image_files = list(Path(config['input_folder']).rglob("*.jpg"))
-    video_files = list(Path(config['input_folder']).rglob("*.mp4"))
-    total_steps = len(image_files) + len(video_files)
+    # Count total image files
+    current_step = 0
 
-    def wrapped_callback(msg):
+    def wrapped_callback(msg=None, percent=None):
+        if progress_callback:
+            progress_callback(msg=msg, percent=percent)
+
+    def increment_progress():
         nonlocal current_step
         current_step += 1
-        progress_callback(msg=msg,percent=int((current_step / total_steps) * 100))
-
-
+        if progress_callback:
+            progress_callback(percent=int((current_step / total_steps) * 100))
 
     start = time.time()
-    process_images(config, reference_encodings, progress_callback=wrapped_callback)
-    process_videos(config, reference_encodings, progress_callback=wrapped_callback)
-    wrapped_callback(f"took {time.time()-start} seconds")
+
+    process_images(
+        config,
+        reference_encodings,
+        log_callback=wrapped_callback,
+        progress_callback=increment_progress
+    )
+
+    process_videos(
+        config,
+        reference_encodings,
+        log_callback=wrapped_callback,
+        progress_callback=increment_progress
+    )
+
+    wrapped_callback(msg=f"Processing completed in {time.time() - start:.1f} seconds", percent=100)
+
+
 
 if __name__ == '__main__':
     main()
