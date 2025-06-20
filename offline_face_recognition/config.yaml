@@ -1,7 +1,7 @@
 frame_interval: 30
-input_folder: C:/temp/אוקטובר
+input_folder: C:/temp/tmp_input
 match_folder: C:/temp/match
-match_threshold: 0.35
+match_threshold: 0.5
 maybe_folder: C:/temp/maybe
 maybe_threshold: 0.6
 reference_folder: C:/face recognision maayan/reference_faces

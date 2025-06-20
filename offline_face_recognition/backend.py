@@ -9,6 +9,10 @@ from typing import List, Callable
 from tqdm import tqdm
 import time
 
+MAX_DIMENSION = 800   # maximum image size - to improve speed
+
+
+
 def load_config(config_path='config.yaml'):
     if not os.path.exists(config_path):
         print(f"[ERROR] Config file not found: {config_path}")
@@ -32,7 +36,7 @@ def load_reference_faces(reference_folder: str):
 
 def estimate_image_analysis_time(image_folder: str):
     image_files = list(Path(image_folder).rglob("*.jpg"))
-    estimated_per_image = 0.25
+    estimated_per_image = 1
     images_estimate = float(len(image_files)) * estimated_per_image
     print(f"[INFO] Found {len(image_files)} images to analyze, ~{images_estimate}")
     return images_estimate, len(image_files)
@@ -79,9 +83,13 @@ def process_images(config, reference_encodings, progress_callback: Callable = No
     maybe_folder.mkdir(parents=True, exist_ok=True)
 
     for image_file in tqdm(source.rglob("*.jpg")):
+        t0=time.time()
 
+        image_large = face_recognition.load_image_file(image_file)
+        h, w = image_large.shape[:2]
+        scale = min(MAX_DIMENSION / h, MAX_DIMENSION / w, 1.0)
+        image = cv2.resize(image_large, (0, 0), fx=scale, fy=scale)
 
-        image = face_recognition.load_image_file(image_file)
         boxes = face_recognition.face_locations(image)
         encodings = face_recognition.face_encodings(image, boxes)
         if not encodings:
@@ -92,7 +100,7 @@ def process_images(config, reference_encodings, progress_callback: Callable = No
             match_threshold = float(config.get('match_threshold', 0.35))
             maybe_threshold = float(config.get('maybe_threshold', 0.6))
             if progress_callback:
-                progress_callback(f"Scanned image: {image_file.name}: distance={min_dist:.2f}")
+                progress_callback(f"Scanned image: {image_file.name}: distance={min_dist:.3f}  took: {time.time()-t0}")
 
             if min_dist < match_threshold:
                 shutil.copy(image_file, match_folder / image_file.name)
@@ -109,21 +117,21 @@ def process_videos(config, reference_encodings, progress_callback: Callable = No
     FRAME_INTERVAL = int(config.get('frame_interval', 30))
 
     for video_file in tqdm(list(source.rglob("*.mp4"))):
-        if progress_callback:
-            progress_callback(f"Processing video: {video_file.name}")
-
+        t0=time.time()
         cap = cv2.VideoCapture(str(video_file))
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         matched_frames = []
         idx = 0
-        match_threshold = float(config.get('match_threshold', 0.35))
+        match_threshold = float(config.get('match_threshold', 0.5))
 
         while True:
             ret, frame = cap.read()
             if not ret:
                 break
             if idx % FRAME_INTERVAL == 0:
-                rgb = frame[:, :, ::-1]
+                if progress_callback:
+                    progress_callback()
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).copy()
                 boxes = face_recognition.face_locations(rgb)
                 encodings = face_recognition.face_encodings(rgb, boxes)
                 for face in encodings:
@@ -133,6 +141,8 @@ def process_videos(config, reference_encodings, progress_callback: Callable = No
                         break
             idx += 1
         cap.release()
+        if progress_callback:
+            progress_callback(f"Processing video: {video_file.name} total frames={total_frames}  took: {time.time()-t0}")
 
         if matched_frames:
             out_path = output / video_file.name
@@ -165,13 +175,12 @@ def main():
     process_images(config, reference_encodings)
     process_videos(config, reference_encodings)
 
-def main_with_progress(config, progress_callback: Callable = None):
+def main_with_progress(config, progress_callback: Callable = None, total_steps=None):
     reference_encodings = load_reference_faces(config['reference_folder'])
 
     image_files = list(Path(config['input_folder']).rglob("*.jpg"))
     video_files = list(Path(config['input_folder']).rglob("*.mp4"))
     total_steps = len(image_files) + len(video_files)
-    current_step = 0
 
     def wrapped_callback(msg):
         nonlocal current_step
@@ -180,9 +189,10 @@ def main_with_progress(config, progress_callback: Callable = None):
 
 
 
+    start = time.time()
     process_images(config, reference_encodings, progress_callback=wrapped_callback)
     process_videos(config, reference_encodings, progress_callback=wrapped_callback)
-
+    wrapped_callback(f"took {time.time()-start} seconds")
 
 if __name__ == '__main__':
     main()

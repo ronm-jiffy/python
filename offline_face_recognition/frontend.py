@@ -5,7 +5,7 @@ import threading
 import yaml
 import pyperclip
 from backend import main_with_progress, load_config, estimate_image_analysis_time, estimate_video_analysis_time
-
+import time
 CONFIG_FILE = "config.yaml"
 
 def load_existing_or_default_config():
@@ -21,7 +21,7 @@ def load_existing_or_default_config():
         'match_folder': "./match",
         'maybe_folder': "./maybe",
         'video_match_folder': "./video_match",
-        'match_threshold': 0.35,
+        'match_threshold': 0.5,
         'maybe_threshold': 0.6,
         'frame_interval': 30
     }
@@ -33,7 +33,43 @@ def save_config(path, config):
 def show_log_window():
     log_window = tk.Toplevel()
     log_window.title("Processing Log")
-    log_window.geometry("700x500")
+    log_window.geometry("700x400")  # Default size
+
+    # Ensure the root window has updated geometry info
+    root.update_idletasks()
+
+    # Get root window position and size
+    root_x = root.winfo_x()
+    root_y = root.winfo_y()
+    root_width = root.winfo_width()
+    root_height = root.winfo_height()
+
+    # Get screen dimensions
+    screen_width = root.winfo_screenwidth()
+    screen_height = root.winfo_screenheight()
+
+    # Default position: to the right of root
+    log_x = root_x + root_width + 10
+    log_y = root_y
+
+    # Get log window height (rough guess or fixed)
+    log_width = 700
+    log_height = 400
+
+    # Check if right-side position goes off screen
+    if log_x + log_width > screen_width:
+        # Try placing it below the main window
+        log_x = root_x
+        log_y = root_y + root_height + 10
+
+    # If that still goes off screen, move it toward the top-left a bit
+    if log_y + log_height > screen_height:
+        log_y = max(0, screen_height - log_height - 20)
+
+    log_window.geometry(f"{log_width}x{log_height}+{log_x}+{log_y}")
+    log_window.transient(root)
+    log_window.lift()
+    log_window.focus_force()
 
     progress_var = tk.IntVar()
     progress_bar = ttk.Progressbar(log_window, maximum=100, variable=progress_var)
@@ -51,7 +87,8 @@ def show_log_window():
 
     class LogInterface:
 
-        def write_log(self, msg, tag=None):
+        def write_log(self, msg):
+            print(f'{time.ctime()} {msg}')
             log_text.configure(state='normal')
             log_text.insert(tk.END, msg + "\n")
             log_text.see(tk.END)
@@ -91,12 +128,12 @@ def start_processing():
             est_img, imageslen = estimate_image_analysis_time(config['input_folder'])
             est_vid, framelen = estimate_video_analysis_time(config['input_folder'], config.get('frame_interval', 30))
             total_est = est_img + est_vid
-
+            total_steps = imageslen + framelen
             proceed = messagebox.askyesno("Confirm", f"Estimated time for {imageslen} images and {framelen} video frames\nis {total_est:.1f} seconds. Continue?")
             if not proceed:
                 return
 
-            main_with_progress(config, progress_callback=write_log)
+            main_with_progress(config, progress_callback=write_log, total_steps=total_steps)
             write_log("Done.")
         except Exception as e:
             messagebox.showerror("Error", f"Processing failed: {e}")
