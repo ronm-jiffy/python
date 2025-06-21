@@ -1,3 +1,64 @@
+import sys
+import os
+import datetime # For timestamping log entries
+import traceback # For getting traceback in exception hook
+# --- START: Log File Redirection Setup ---
+# Determine the log file path
+# If running as bundled executable, place log next to it. Otherwise, in current working directory.
+if hasattr(sys, '_MEIPASS'):
+    # PyInstaller temp directory (for --onefile) or application root (for --onedir)
+    log_dir = os.path.dirname(sys.executable)
+else:
+    # Development environment
+    log_dir = os.getcwd()
+
+log_file_path = os.path.join(log_dir, "app_debug.log")
+
+try:
+    # Open log file in append mode. Use a buffered writer.
+    # It's good practice to ensure the directory exists
+    os.makedirs(os.path.dirname(log_file_path), exist_ok=True)
+    log_file_handle = open(log_file_path, "a", buffering=1) # buffering=1 for line-buffering
+
+    # Redirect standard output and error to the log file
+    sys.stdout = log_file_handle
+    sys.stderr = log_file_handle
+
+    # Add a timestamped header to the log file on each launch
+    sys.stdout.write(f"\n{'= ' *80}\n")
+    sys.stdout.write(f"Application Launched: {datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+    sys.stdout.write(f"{'= ' *80}\n\n")
+
+    # Optional: Custom exception hook to log unhandled exceptions
+    def custom_exception_hook(exctype, value, tb):
+        # Ensure we write to the actual log file if sys.stderr gets messed up
+        if log_file_handle:
+            log_file_handle.write(f"\n--- UNHANDLED EXCEPTION ---\n")
+            log_file_handle.write(f"Type: {exctype.__name__}\n")
+            log_file_handle.write(f"Message: {value}\n")
+            log_file_handle.write("Traceback:\n")
+            log_file_handle.write("".join(traceback.format_tb(tb)))
+            log_file_handle.write(f"--- END OF EXCEPTION ---\n\n")
+            log_file_handle.flush() # Ensure it's written immediately
+
+        # Call the default exception handler to display to console if available (e.g. during dev)
+        # Or, if you want a messagebox for the user, use tk.messagebox here
+        # import tkinter as tk
+        # tk.messagebox.showerror("Fatal Error", f"An unexpected error occurred: {value}\n\nDetails logged to app_debug.log")
+
+        sys.__excepthook__(exctype, value, tb) # Call default hook
+        # sys.exit(1) # Consider exiting if the error is truly unrecoverable
+
+    sys.excepthook = custom_exception_hook
+
+except Exception as e:
+    # Fallback if logging setup itself fails (very rare)
+    # You might want to print to original stderr or use messagebox here
+    # print(f"FATAL: Could not set up logging: {e}", file=sys.__stderr__)
+    pass # In a production app, you might just silently fail logging setup if it's not critical.
+
+# --- END: Log File Redirection Setup ---
+
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 import os
@@ -7,8 +68,8 @@ import pyperclip
 from backend import main_with_progress, estimate_image_analysis_time, estimate_video_analysis_time, load_reference_faces
 from backend import MAYBE_THR_DEFAULT, MATCH_THR_DEFAULT
 import time
-CONFIG_FILE = "config.yaml"
 
+CONFIG_FILE = "config.yaml"
 
 ## -----------Common funcitons:--------------
 def timestamp():
