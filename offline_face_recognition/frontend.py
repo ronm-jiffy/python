@@ -5,8 +5,12 @@ import threading
 import yaml
 import pyperclip
 from backend import main_with_progress, load_config, estimate_image_analysis_time, estimate_video_analysis_time
+from backend import MAYBE_THR_DEFAULT, MATCH_THR_DEFAULT
 import time
 CONFIG_FILE = "config.yaml"
+
+
+
 
 
 def format_seconds(seconds: int) -> str:
@@ -37,8 +41,8 @@ def load_existing_or_default_config():
         'match_folder': "./match",
         'maybe_folder': "./maybe",
         'video_match_folder': "./video_match",
-        'match_threshold': 0.5,
-        'maybe_threshold': 0.6,
+        'match_threshold': MATCH_THR_DEFAULT,
+        'maybe_threshold': MAYBE_THR_DEFAULT,
         'frame_interval': 30
     }
 
@@ -133,7 +137,7 @@ def start_processing():
             save_config(CONFIG_FILE, config)
 
             log_win = show_log_window()
-            log_win.write_log("Starting processing...")
+            log_win.write_log("Processing Faces...")
 
             def write_log(msg=None,percent=None):
                 if msg is not None:
@@ -196,12 +200,12 @@ video_match_folder = entries['video_match_folder']
 
 tk.Label(root, text="Match Threshold").grid(row=6, column=0, sticky='e', padx=5)
 match_thresh = tk.Scale(root, from_=0.0, to=1.0, resolution=0.01, orient=tk.HORIZONTAL, length=200)
-match_thresh.set(config.get('match_threshold', 0.35))
+match_thresh.set(config.get('match_threshold', MATCH_THR_DEFAULT))
 match_thresh.grid(row=6, column=1, padx=5, pady=5)
 
 tk.Label(root, text="Maybe Threshold").grid(row=7, column=0, sticky='e', padx=5)
 maybe_thresh = tk.Scale(root, from_=0.0, to=1.0, resolution=0.01, orient=tk.HORIZONTAL, length=200)
-maybe_thresh.set(config.get('maybe_threshold', 0.6))
+maybe_thresh.set(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
 maybe_thresh.grid(row=7, column=1, padx=5, pady=5)
 
 tk.Label(root, text="Frame Interval").grid(row=8, column=0, sticky='e', padx=5)

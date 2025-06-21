@@ -9,7 +9,14 @@ from typing import List, Callable
 from tqdm import tqdm
 import time
 
-MAX_DIMENSION = 800   # maximum image size - to improve speed
+MAX_DIMENSION = 2000       # pixels;  maximum image size - to improve speed
+PER_FRAME_ESTIMATION = 2.5 # seconds; process estimation per image (max dimension 2000)
+MATCH_THR_DEFAULT = 0.35
+MAYBE_THR_DEFAULT = 0.5
+
+
+
+
 
 video_extensions = ('.mp4', '.avi', '.mov', '.mkv')
 image_extensions = ('.jpg', '.jpeg', '.png', '.bmp', '.tiff')
@@ -39,7 +46,7 @@ def load_reference_faces(reference_folder: str):
 
 def estimate_image_analysis_time(source_folder: str):
     image_files = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in image_extensions]
-    estimated_per_image = 1
+    estimated_per_image = PER_FRAME_ESTIMATION
     images_estimate = float(len(image_files)) * estimated_per_image
     print(f"[INFO] Found {len(image_files)} images to analyze, ~{images_estimate}")
     return images_estimate, len(image_files)
@@ -100,14 +107,14 @@ def process_images(config, reference_encodings, log_callback=None, progress_call
         for face in encodings:
             distances = face_recognition.face_distance(reference_encodings, face)
             min_dist = min(distances)
-            match_threshold = float(config.get('match_threshold', 0.35))
-            maybe_threshold = float(config.get('maybe_threshold', 0.6))
-
+            match_threshold = float(config.get('match_threshold', MATCH_THR_DEFAULT))
+            maybe_threshold = float(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
+            new_name = f"{image_file.stem}_d{min_dist:.3f}{image_file.suffix}"
             if min_dist < match_threshold:
-                shutil.copy(image_file, match_folder / image_file.name)
+                shutil.copy(image_file, match_folder / new_name)
                 break
             elif min_dist < maybe_threshold:
-                shutil.copy(image_file, maybe_folder / image_file.name)
+                shutil.copy(image_file, maybe_folder / new_name)
                 break
         if progress_callback:
             log_callback(msg=f"Scanned image: {image_file.name}: distance={min_dist:.3f}  took: {time.time() - t0:.1f}")
@@ -128,7 +135,7 @@ def process_videos(config, reference_encodings, log_callback=None, progress_call
         total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         matched_frames = []
         idx = 0
-        match_threshold = float(config.get('match_threshold', 0.5))
+        match_threshold = float(config.get('match_threshold', MATCH_THR_DEFAULT))
 
         while True:
             ret, frame = cap.read()
@@ -183,11 +190,6 @@ def main():
     process_videos(config, reference_encodings)
 
 def main_with_progress(config, progress_callback: Callable = None, total_steps=None):
-    reference_encodings = load_reference_faces(config['reference_folder'])
-
-    # Count total image files
-    current_step = 0
-
     def wrapped_callback(msg=None, percent=None):
         if progress_callback:
             progress_callback(msg=msg, percent=percent)
@@ -199,14 +201,19 @@ def main_with_progress(config, progress_callback: Callable = None, total_steps=N
             progress_callback(percent=int((current_step / total_steps) * 100))
 
     start = time.time()
+    wrapped_callback(msg=f"Loading Reference faces...")
+    reference_encodings = load_reference_faces(config['reference_folder'])
 
+    # Count total image files
+    current_step = 0
+    wrapped_callback(msg=f"Processing Images...")
     process_images(
         config,
         reference_encodings,
         log_callback=wrapped_callback,
         progress_callback=increment_progress
     )
-
+    wrapped_callback(msg=f"Processing Videos...")
     process_videos(
         config,
         reference_encodings,

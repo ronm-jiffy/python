@@ -13,7 +13,7 @@ TRAINING_IMAGES_FOLDER = r"C:\Python\offline_face_recognition\reference_faces"
 
 # Thresholds
 STRICT_THRESHOLD = 0.35
-MAYBE_THRESHOLD = 0.6
+MAYBE_THR_DEFAULT = 0.6
 
 # Create output folders
 os.makedirs(OUTPUT_MATCHES_FOLDER, exist_ok=True)
@@ -53,6 +53,6 @@ for path in Path(INPUT_FOLDER).rglob("*.*"):
         if best_distance < STRICT_THRESHOLD:
             print(f"[MATCH] {path} - {best_distance:.3f}")
             shutil.copy2(path, os.path.join(OUTPUT_MATCHES_FOLDER, path.name))
-        elif best_distance < MAYBE_THRESHOLD:
+        elif best_distance < MAYBE_THR_DEFAULT:
             print(f"[MAYBE] {path} - {best_distance:.3f}")
             shutil.copy2(path, os.path.join(OUTPUT_MAYBE_FOLDER, path.name))
