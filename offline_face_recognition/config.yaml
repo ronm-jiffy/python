@@ -4,5 +4,5 @@ match_folder: C:/temp/match/match
 match_threshold: 0.35
 maybe_folder: C:/temp/maybe/maybe
 maybe_threshold: 0.5
-reference_folder: C:/face recognision maayan/reference_faces
+reference_folder: C:\face recognision maayan\reference_faces
 video_match_folder: C:/temp/video_match

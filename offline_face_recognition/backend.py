@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import List, Callable
 from tqdm import tqdm
 import time
+import numpy as np
 
 MAX_DIMENSION = 2000       # pixels;  maximum image size - to improve speed
 PER_FRAME_ESTIMATION = 2.5 # seconds; process estimation per image (max dimension 2000)
@@ -30,19 +31,90 @@ def load_config(config_path='config.yaml'):
     with open(config_path, 'r', encoding='utf-8') as f:
         return yaml.safe_load(f)
 
-def load_reference_faces(reference_folder: str):
+def load_reference_faces(reference_folder: str, log_callback=None):
+    MIN_FACE_SIZE = 10000
+    MIN_SHARPNESS_SCORE = 50
+    MIN_BRIGHTNESS = 80
+    MAX_BRIGHTNESS = 180
+    FACE_DIVERSITY_THRESHOLD = 0.03
+
     encodings = []
-    for image_file in Path(reference_folder).rglob("*.jpg"):
-        image = face_recognition.load_image_file(image_file)
+
+    image_paths = list(Path(reference_folder).rglob("*.jpg"))  # You can extend formats later
+
+    if not image_paths:
+        if log_callback:
+            log_callback(f"[WARNING] No reference images found in {reference_folder}")
+        return encodings
+    if log_callback:
+        log_callback(msg=f"[INFO] Loading {len(image_paths)} reference image(s)...")
+
+    for image_file in image_paths:
+        image_name = f"{image_file.stem}{image_file.suffix}"
+        large_image = face_recognition.load_image_file(image_file)
+
+        image = resize_image(large_image)
         boxes = face_recognition.face_locations(image)
-        if not boxes:
+
+        if len(boxes) == 0:
+            if log_callback:
+                log_callback(msg=f"[WRN] No face found in {image_name} - skipped")
             continue
-        encoding = face_recognition.face_encodings(image, boxes)[0]
-        encodings.append(encoding)
+        elif len(boxes) > 1:
+            if log_callback:
+                log_callback(f"[WRN] Multiple faces found in {image_name} - skipped")
+            continue
+
+
+
+        # Face size (bounding box area)
+        top, right, bottom, left = boxes[0]
+        face_size=(bottom - top) * (right - left)
+
+        # Calculate sharpness for the face region using OpenCV
+        face_region = image[boxes[0][0]:boxes[0][2], boxes[0][3]:boxes[0][1]]
+        gray_face = cv2.cvtColor(face_region, cv2.COLOR_RGB2GRAY)
+        sharpness = cv2.Laplacian(gray_face, cv2.CV_64F).var()
+
+        # check brightness
+        gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)  # or BGR depending on source
+        mean_intensity = gray.mean()
+
+        # report findings:
+        if log_callback:
+            if face_size < MIN_FACE_SIZE:
+                log_callback(f"[WRN] reference image {image_name} face is too small - skipped ({face_size=})")
+            elif sharpness < MIN_SHARPNESS_SCORE:
+                log_callback(f"[WRN] reference image {image_name} is too blurry - skipped (sharpness={float(sharpness):.2f})")
+            elif mean_intensity < MIN_BRIGHTNESS:
+                log_callback(f"[WRN] reference image {image_name} is too dark - skipped ({mean_intensity=})")
+            elif mean_intensity > MAX_BRIGHTNESS:
+                log_callback(f"[WRN] reference image {image_name} is too bright - skipped ({mean_intensity=})")
+            else:
+                encoding = face_recognition.face_encodings(image, known_face_locations=boxes)[0]
+                encodings.append(encoding)
+
     if not encodings:
-        print("[ERROR] No reference faces found. Check reference folder.")
-        sys.exit(1)
+        if log_callback:
+            log_callback("[ERROR] No valid reference faces found — processing cannot continue")
+
+        return False
+
+    # Check diversity by clustering encodings distances
+    from sklearn.metrics.pairwise import cosine_distances
+    dist_matrix = cosine_distances(encodings)
+    mean_dist = np.mean(dist_matrix[np.triu_indices_from(dist_matrix, k=1)])
+    if mean_dist < FACE_DIVERSITY_THRESHOLD:  # Threshold for too similar
+        if log_callback:
+            log_callback(f"[NOTICE] Reference faces appear very similar. Consider adding more diverse poses or lighting. ({mean_dist:2f})")
+    if log_callback:
+        log_callback(f"---------------------------\nReference Analyzing Complete")
+        log_callback(f"[INFO] Loaded {len(image_paths)} reference images.")
+        log_callback(f"[INFO] Using {len(encodings)} Good reference face(s).")
+        log_callback(f"[INFO] {len(image_paths) - len(encodings)} reference images are NOT used. \nDo you sure you want to continue?")
+        log_callback(f"---------------------------")
     return encodings
+
 
 def estimate_image_analysis_time(source_folder: str):
     image_files = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in image_extensions]
@@ -84,6 +156,12 @@ def confirm_or_abort(estimated_seconds):
         print("Aborted by user.")
         sys.exit(0)
 
+def resize_image(image_large, max_dim=MAX_DIMENSION):
+    h, w = image_large.shape[:2]
+    scale = min(MAX_DIMENSION / h, MAX_DIMENSION / w, 1.0)
+    image = cv2.resize(image_large, (0, 0), fx=scale, fy=scale)
+    return image
+
 def process_images(config, reference_encodings, log_callback=None, progress_callback=None):
     source = Path(config['input_folder'])
     match_folder = Path(config['match_folder'])
@@ -94,12 +172,8 @@ def process_images(config, reference_encodings, log_callback=None, progress_call
 
     for image_file in tqdm(image_files):
         t0=time.time()
-
-        image_large = face_recognition.load_image_file(image_file)
-        h, w = image_large.shape[:2]
-        scale = min(MAX_DIMENSION / h, MAX_DIMENSION / w, 1.0)
-        image = cv2.resize(image_large, (0, 0), fx=scale, fy=scale)
-
+        large_image = face_recognition.load_image_file(image_file)
+        image = resize_image(large_image)
         boxes = face_recognition.face_locations(image)
         encodings = face_recognition.face_encodings(image, boxes)
         if not encodings:
@@ -142,7 +216,8 @@ def process_videos(config, reference_encodings, log_callback=None, progress_call
             if not ret:
                 break
             if idx % FRAME_INTERVAL == 0:
-                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).copy()
+                rgb_large = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).copy()
+                rgb = resize_image(rgb_large)
                 boxes = face_recognition.face_locations(rgb)
                 encodings = face_recognition.face_encodings(rgb, boxes)
                 for face in encodings:
@@ -189,7 +264,7 @@ def main():
     process_images(config, reference_encodings)
     process_videos(config, reference_encodings)
 
-def main_with_progress(config, progress_callback: Callable = None, total_steps=None):
+def main_with_progress(config, progress_callback: Callable = None, total_steps=None, reference_encodings=None):
     def wrapped_callback(msg=None, percent=None):
         if progress_callback:
             progress_callback(msg=msg, percent=percent)
@@ -201,8 +276,7 @@ def main_with_progress(config, progress_callback: Callable = None, total_steps=N
             progress_callback(percent=int((current_step / total_steps) * 100))
 
     start = time.time()
-    wrapped_callback(msg=f"Loading Reference faces...")
-    reference_encodings = load_reference_faces(config['reference_folder'])
+
 
     # Count total image files
     current_step = 0

@@ -4,14 +4,15 @@ import os
 import threading
 import yaml
 import pyperclip
-from backend import main_with_progress, load_config, estimate_image_analysis_time, estimate_video_analysis_time
+from backend import main_with_progress, estimate_image_analysis_time, estimate_video_analysis_time, load_reference_faces
 from backend import MAYBE_THR_DEFAULT, MATCH_THR_DEFAULT
 import time
 CONFIG_FILE = "config.yaml"
 
 
-
-
+## -----------Common funcitons:--------------
+def timestamp():
+    return time.strftime("%d/%m/%Y %H:%M:%S")
 
 def format_seconds(seconds: int) -> str:
     seconds = int(seconds)
@@ -26,7 +27,7 @@ def format_seconds(seconds: int) -> str:
         minutes = (seconds % 3600) // 60
         sec = seconds % 60
         return f"{hours}:{minutes:02d}:{sec:02d} hours"
-
+## ----------------------------------
 
 def load_existing_or_default_config():
     if os.path.exists(CONFIG_FILE):
@@ -53,7 +54,7 @@ def save_config(path, config):
 def show_log_window():
     log_window = tk.Toplevel()
     log_window.title("Processing Log")
-    log_window.geometry("700x400")  # Default size
+    log_window.geometry("700x500")  # Default size
 
     # Ensure the root window has updated geometry info
     root.update_idletasks()
@@ -73,8 +74,8 @@ def show_log_window():
     log_y = root_y
 
     # Get log window height (rough guess or fixed)
-    log_width = 700
-    log_height = 400
+    log_width = 1000
+    log_height = 500
 
     # Check if right-side position goes off screen
     if log_x + log_width > screen_width:
@@ -95,7 +96,7 @@ def show_log_window():
     progress_bar = ttk.Progressbar(log_window, maximum=100, variable=progress_var)
     progress_bar.pack(fill="x", padx=10, pady=5)
 
-    log_text = scrolledtext.ScrolledText(log_window, width=80, height=25, state='disabled')
+    log_text = scrolledtext.ScrolledText(log_window, width=log_width // 8, height=25, state='disabled')
     log_text.pack(padx=10, pady=5)
 
     def copy_log_to_clipboard():
@@ -108,9 +109,9 @@ def show_log_window():
     class LogInterface:
 
         def write_log(self, msg):
-            print(f'{time.ctime()} {msg}')
+            print(f'{timestamp()} {msg}')
             log_text.configure(state='normal')
-            log_text.insert(tk.END, msg + "\n")
+            log_text.insert(tk.END, f"{timestamp()}  {msg}\n")
             log_text.see(tk.END)
             log_text.configure(state='disabled')
             log_window.update()
@@ -123,6 +124,12 @@ def show_log_window():
 
 def start_processing():
     def threaded_run():
+        def write_log(msg=None, percent=None):
+            if msg is not None:
+                log_win.write_log(msg)
+            if percent is not None:
+                log_win.set_progress(percent)
+
         try:
             config = {
                 'input_folder': input_folder.get(),
@@ -137,13 +144,13 @@ def start_processing():
             save_config(CONFIG_FILE, config)
 
             log_win = show_log_window()
-            log_win.write_log("Processing Faces...")
+            log_win.write_log("Loading Reference Images...")
 
-            def write_log(msg=None,percent=None):
-                if msg is not None:
-                    log_win.write_log(msg)
-                if percent is not None:
-                    log_win.set_progress(percent)
+
+            reference_encodings = load_reference_faces(
+                config['reference_folder'],
+                log_callback=write_log
+            )
 
             est_img, imageslen = estimate_image_analysis_time(config['input_folder'])
             est_vid, framelen = estimate_video_analysis_time(config['input_folder'], config.get('frame_interval', 30))
@@ -153,7 +160,7 @@ def start_processing():
             if not proceed:
                 return
 
-            main_with_progress(config, progress_callback=write_log, total_steps=total_steps)
+            main_with_progress(config, progress_callback=write_log, total_steps=total_steps, reference_encodings=reference_encodings)
             write_log("Done.")
         except Exception as e:
             messagebox.showerror("Error", f"Processing failed: {e}")
@@ -217,3 +224,4 @@ run_btn = tk.Button(root, text="Run Processing", command=start_processing)
 run_btn.grid(row=9, column=1, pady=20)
 
 root.mainloop()
+
