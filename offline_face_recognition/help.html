@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Face & Video Classifier - Help</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* A little extra style for a polished look */
+        body {
+            font-family: 'Inter', sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+        }
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+        .content-section h2 {
+            @apply text-2xl font-bold text-gray-800 border-b-2 border-indigo-200 pb-2 mb-4;
+        }
+        .content-section h3 {
+            @apply text-xl font-semibold text-gray-700 mt-6 mb-3;
+        }
+        .content-section p, .content-section ul, .content-section li {
+            @apply text-gray-600 leading-relaxed;
+        }
+        .content-section ul {
+            @apply list-disc list-inside pl-4 space-y-2;
+        }
+        .content-section code {
+            @apply bg-gray-100 text-red-600 px-2 py-1 rounded-md text-sm font-mono;
+        }
+        .tip-box {
+            @apply bg-blue-50 border-l-4 border-blue-400 p-4 my-4 rounded-r-lg;
+        }
+        .tip-box p {
+            @apply text-blue-800;
+        }
+        .warning-box {
+            @apply bg-yellow-50 border-l-4 border-yellow-400 p-4 my-4 rounded-r-lg;
+        }
+        .warning-box p {
+            @apply text-yellow-800;
+        }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800">
+
+    <div class="container mx-auto p-4 sm:p-6 md:p-8">
+        <header class="text-center mb-10">
+            <h1 class="text-4xl font-bold text-indigo-600">Face & Video Classifier Help</h1>
+            <p class="text-lg text-gray-500 mt-2">Your guide to achieving the best results with the application.</p>
+        </header>
+
+        <main class="bg-white p-6 sm:p-8 rounded-2xl shadow-lg content-section">
+
+            <!-- Introduction Section -->
+            <section id="introduction">
+                <h2>What This Software Does</h2>
+                <p>Welcome! This application is designed to automatically scan a folder of images and videos to find and classify faces that match a person (or people) you provide in a "reference" folder. It's perfect for quickly sorting large collections of media.</p>
+                <p class="mt-2">The software works by:</p>
+                <ol class="list-decimal list-inside pl-4 space-y-2 mt-2">
+                    <li><strong class="font-medium text-gray-700">Analyzing Reference Faces:</strong> It first learns what the target person looks like from the images you provide in the <strong>Reference Folder</strong>.</li>
+                    <li><strong class="font-medium text-gray-700">Scanning Your Media:</strong> It then goes through every image and video in your <strong>Input Folder</strong>.</li>
+                    <li><strong class="font-medium text-gray-700">Classifying and Sorting:</strong> Based on how similar the faces are, it copies the matching files into dedicated output folders (<strong>Match Folder</strong> and <strong>Maybe Folder</strong>).</li>
+                </ol>
+            </section>
+
+            <!-- Getting Started Section -->
+            <section id="getting-started" class="mt-10">
+                <h2>Getting Started: A 3-Step Guide</h2>
+                <div class="grid md:grid-cols-3 gap-6 mt-4">
+                    <div class="bg-gray-50 p-6 rounded-lg">
+                        <h3 class="font-bold text-lg text-indigo-700">Step 1: Set Up Your Reference Folder</h3>
+                        <p class="mt-2 text-sm">Create a folder and fill it with high-quality pictures of the person you want to find. This is the most important step for accuracy! (See the "Mastering Reference Images" section below for details).</p>
+                    </div>
+                    <div class="bg-gray-50 p-6 rounded-lg">
+                        <h3 class="font-bold text-lg text-indigo-700">Step 2: Configure Your Folders</h3>
+                        <p class="mt-2 text-sm">In the main application window, use the "Browse" buttons to select your <strong>Reference Folder</strong>, your <strong>Input Folder</strong> (containing the media to be scanned), and where you want the sorted files to go (<strong>Output Folders</strong>).</p>
+                    </div>
+                    <div class="bg-gray-50 p-6 rounded-lg">
+                        <h3 class="font-bold text-lg text-indigo-700">Step 3: Run Processing</h3>
+                        <p class="mt-2 text-sm">Adjust the thresholds if needed, then click the "Run Processing" button. A log window will appear showing the progress.</p>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Mastering Reference Images Section -->
+            <section id="reference-images" class="mt-10">
+                <h2>Mastering Reference Images: The Key to Accuracy</h2>
+                <p>The accuracy of this software depends almost entirely on the quality of the images in your <strong>Reference Folder</strong>. Think of it as teaching a student: the better the study material, the better they perform on the test. Here are the golden rules:</p>
+
+                <h3>Guideline 1: Image Quality is King</h3>
+                <p>The software is smart and automatically filters out bad reference photos. To ensure your images are used, follow these quality checks:</p>
+                <ul>
+                    <li><strong>Sharp & In-Focus:</strong> Images must be clear and not blurry. The software automatically discards images with a sharpness score below <strong>50</strong>.</li>
+                    <li><strong>Good Lighting:</strong> The face should be evenly lit, without harsh shadows or extreme brightness/darkness. The app checks for a brightness level between <strong>80 and 180</strong> (on a 0-255 scale). Avoid strong backlighting.</li>
+                    <li><strong>Sufficient Resolution:</strong> The face in the image should be large enough to see details. The software requires a face to be at least 10,000 pixels in area (e.g., 100x100 pixels). Larger faces give better results.</li>
+                    <li><strong>No Obstructions:</strong> The face should be clear of obstructions like sunglasses, masks, heavy hair across the face, or hands.</li>
+                </ul>
+
+                <h3>Guideline 2: One Face Per Photo</h3>
+                <p>For the reference folder, each image should contain **exactly one face**. The software will automatically skip any reference image containing zero faces or more than one face to avoid confusion.</p>
+
+                <h3>Guideline 3: Variety and Angles (Diversity)</h3>
+                <p>While a clear, front-facing "passport style" photo is excellent, providing a few different angles helps the software recognize the person in more situations.</p>
+                <ul>
+                    <li>Provide a few photos with slight head turns (left and right).</li>
+                    <li>Include photos with different, natural lighting conditions (e.g., indoor vs. outdoor).</li>
+                    <li>A neutral expression is best, but a slight, natural smile is also good to include for variety.</li>
+                </ul>
+            </section>
+
+            <!-- How it Works Section -->
+            <section id="how-it-works" class="mt-10">
+                <h2>How the Software Thinks (Behind the Scenes)</h2>
+                <p>You don't need to be an expert to use this tool, but understanding how it "thinks" can help you get better results and feel confident in its output.</p>
+
+                <h3>The "Top 5" & Diversity Strategy</h3>
+                <div class="tip-box">
+                    <p><strong class="font-semibold">This is the software's secret to success.</strong> Instead of using all your reference photos equally, it uses a two-step strategy to build a powerful recognition profile:</p>
+                </div>
+                <ol class="list-decimal list-inside pl-4 mt-4 space-y-3">
+                    <li><strong class="font-medium text-gray-700">The Core "Top 5":</strong> The software first analyzes all your valid reference images and picks up to <strong>5 of the highest-quality ones</strong> (based on sharpness and face size). These form a highly reliable, "ideal" baseline of what the person looks like.</li>
+                    <li><strong class="font-medium text-gray-700">Adding Diversity:</strong> It then looks at your other valid reference photos. If a photo is significantly different from the "Top 5" set (e.g., a different angle or lighting), it adds it to the profile. This helps the software recognize the person even when they're not looking directly at the camera or are in different environments. It will only add faces that pass a "diversity score" of <strong>0.04</strong>.</li>
+                </ol>
+                <p class="mt-3">This intelligent combination means the software is both **accurate** (thanks to the Top 5) and **robust** (thanks to the diverse images).</p>
+
+                <h3>Match & Maybe Thresholds</h3>
+                <p>When the software compares a face from your input media to the reference profile, it calculates a "distance" score. A score of <strong>0.0</strong> would be a perfect match, and higher scores mean less similarity.</p>
+                <ul>
+                    <li><strong>Match Threshold (Default: 0.35):</strong> This is a very strict setting. Any face with a distance score below this value is considered a confident match and is moved to the <code>Match Folder</code>.</li>
+                    <li><strong>Maybe Threshold (Default: 0.5):</strong> Faces with a distance score between the Match and Maybe thresholds are moved to the <code>Maybe Folder</code>. These are potential matches that might be worth a manual review.</li>
+                </ul>
+                <div class="warning-box">
+                    <p>You can adjust these values in the main window. Lowering the number (e.g., to 0.3) makes the matching even stricter, while raising it (e.g., to 0.4) will find more potential matches but may include some incorrect ones.</p>
+                </div>
+            </section>
+
+            <!-- Config File Section -->
+            <section id="config-file" class="mt-10">
+                <h2>The Configuration File (For Advanced Users)</h2>
+                <p>The application uses a <code>config.yaml</code> file to store your settings. You can load and save this file from the "File" menu. Editing this file directly allows you to quickly set up different processing jobs.</p>
+                <p class="mt-2">Here is an example of what the file looks like:</p>
+                <pre class="bg-gray-800 text-white p-4 rounded-lg mt-2 text-sm overflow-x-auto"><code>
+input_folder: 'C:/Users/YourUser/Pictures/ToScan'
+reference_folder: 'C:/Users/YourUser/Pictures/ReferenceFaces'
+match_folder: './match'
+maybe_folder: './maybe'
+video_match_folder: './video_match'
+match_threshold: 0.35
+maybe_threshold: 0.5
+frame_interval: 30
+                </code></pre>
+                <ul>
+                    <li><strong>Paths:</strong> You can use full paths (like <code>C:/...</code>) or relative paths (like <code>./match</code>). Relative paths are relative to the location of the executable.</li>
+                    <li><strong>Thresholds:</strong> As explained above, lower numbers mean stricter matching.</li>
+                    <li><strong>frame_interval:</strong> For videos, this tells the software how many frames to skip between checks. A value of 30 means it will analyze roughly one frame per second for a 30fps video. Increasing this value will speed up video processing but might miss a fleeting appearance.</li>
+                </ul>
+            </section>
+        </main>
+
+        <footer class="text-center mt-8 text-sm text-gray-400">
+            <p>Face & Video Classifier | Version 1.0.0</p>
+        </footer>
+
+    </div>
+
+</body>
+</html>

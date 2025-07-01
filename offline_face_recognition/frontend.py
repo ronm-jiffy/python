@@ -4,6 +4,8 @@ import datetime  # For timestamping log entries
 import traceback  # For getting traceback in exception hook
 import logging  # For structured logging
 import webbrowser  # For opening help pages
+import urllib.parse # For constructing file URLs
+import urllib.request
 
 # --- START: Log File Redirection Setup (BEFORE ANY OTHER IMPORTS OR CODE) ---
 # Determine the log file path
@@ -313,9 +315,19 @@ class App(tk.Tk):
 
     def show_help(self):
         # For PyInstaller, it's safer to provide a direct URL or local HTML file
-        help_url = "https://www.example.com/your_app_help"  # Replace with your actual help page URL
+        help_file_path = self.get_resource_path("help.html")
+        # Ensure the path is a proper file URL for webbrowser.open
+        # urllib.parse.quote converts special characters in path to URL-safe ones
+        # and then 'file:///' prefix is added for local files.
+        help_url = "file:///" + urllib.request.pathname2url(os.path.abspath(help_file_path))
+
         app_logger.info(f"Opening help page: {help_url}")
-        webbrowser.open_new_tab(help_url)
+        try:
+            webbrowser.open_new_tab(help_url)
+        except Exception as e:
+            app_logger.error(f"Failed to open help page at {help_url}: {e}")
+            messagebox.showerror("Help Error",
+                                      f"Could not open help page. Ensure 'help.html' is bundled correctly.\nError: {e}")
 
     def show_about(self):
         app_logger.info("Displaying About dialog.")
@@ -323,8 +335,8 @@ class App(tk.Tk):
             "About Face & Video Classifier",
             "Face & Video Classifier\n"
             "Version: 1.0.0\n"
-            "Copyright © 2025 Your Name/Company\n\n"
-            "Contact: support@example.com"  # Replace with your contact info
+            "Copyright © 2025 Ron Misgav\n\n"
+            "Contact: ronmisgav@gmail.com"
         )
 
     def show_log_window(self):

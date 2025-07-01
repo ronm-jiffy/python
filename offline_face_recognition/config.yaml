@@ -1,8 +1,0 @@
-frame_interval: 30
-input_folder: 
-match_folder: 
-match_threshold: 0.35
-maybe_folder: 
-maybe_threshold: 0.5
-reference_folder: 
-video_match_folder: 
