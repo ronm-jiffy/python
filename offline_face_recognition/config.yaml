@@ -1,8 +1,8 @@
 frame_interval: 30
-input_folder: C:/face recognision maayan/google_drive
-match_folder: C:/temp/match/match
+input_folder: 
+match_folder: 
 match_threshold: 0.35
-maybe_folder: C:/temp/maybe/maybe
+maybe_folder: 
 maybe_threshold: 0.5
-reference_folder: C:\face recognision maayan\reference_faces
-video_match_folder: C:/temp/video_match
+reference_folder: 
+video_match_folder: 
