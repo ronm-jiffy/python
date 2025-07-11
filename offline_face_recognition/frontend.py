@@ -4,7 +4,7 @@ import datetime  # For timestamping log entries
 import traceback  # For getting traceback in exception hook
 import logging  # For structured logging
 import webbrowser  # For opening help pages
-import urllib.parse # For constructing file URLs
+import urllib.parse  # For constructing file URLs
 import urllib.request
 
 # --- START: Log File Redirection Setup (BEFORE ANY OTHER IMPORTS OR CODE) ---
@@ -137,33 +137,46 @@ class App(tk.Tk):
         config_path_for_default_load = os.path.join(
             os.path.dirname(sys.executable) if hasattr(sys, '_MEIPASS') else os.getcwd(), self.config_file_name)
 
+        loaded_config = None  # Initialize to None
+
         if os.path.exists(config_path_for_default_load):
             try:
                 with open(config_path_for_default_load, "r", encoding="utf-8") as f:
-                    app_logger.info(f"Loading default config from: {config_path_for_default_load}")
-                    return yaml.safe_load(f)
+                    app_logger.info(f"Attempting to load config from: {config_path_for_default_load}")
+                    loaded_config = yaml.safe_load(f)
+                    # Explicitly check if loaded_config is None (for empty file) or an empty dict
+                    if loaded_config is None or (isinstance(loaded_config, dict) and not loaded_config):
+                        app_logger.warning(
+                            f"Config file '{self.config_file_name}' found but is empty or invalid. Using default settings.")
+                        loaded_config = None  # Force fallback to default
+                    else:
+                        app_logger.info(f"Successfully loaded config from: {config_path_for_default_load}")
             except yaml.YAMLError as e:
-                app_logger.error(f"Error parsing default config file {config_path_for_default_load}: {e}")
-                messagebox.showerror("Config Error", f"Error parsing default config file: {e}\nUsing default settings.")
+                app_logger.error(f"Error parsing config file {config_path_for_default_load}: {e}")
+                messagebox.showerror("Config Error", f"Error parsing config file: {e}\nUsing default settings.")
             except Exception as e:
                 app_logger.error(f"Unexpected error loading default config file {config_path_for_default_load}: {e}")
                 messagebox.showerror("Config Error",
                                      f"Unexpected error loading default config: {e}\nUsing default settings.")
         else:
             app_logger.warning(
-                f"Default config file not found at {config_path_for_default_load}. Creating default settings.")
+                f"Config file '{self.config_file_name}' not found at {config_path_for_default_load}. Creating default settings.")
 
-        # Return default settings if file not found or error occurred
-        return {
-            'input_folder': "",
-            'reference_folder': self.get_resource_path("reference"),  # Ensure these paths are relative to executable
-            'match_folder': self.get_resource_path("match"),
-            'maybe_folder': self.get_resource_path("maybe"),
-            'video_match_folder': self.get_resource_path("video_match"),
-            'match_threshold': MATCH_THR_DEFAULT,
-            'maybe_threshold': MAYBE_THR_DEFAULT,
-            'frame_interval': 30
-        }
+        # Return default settings if no valid config was loaded
+        if loaded_config is None:
+            return {
+                'input_folder': "",
+                'reference_folder': self.get_resource_path("reference"),
+                # Ensure these paths are relative to executable
+                'match_folder': self.get_resource_path("match"),
+                'maybe_folder': self.get_resource_path("maybe"),
+                'video_match_folder': self.get_resource_path("video_match"),
+                'match_threshold': MATCH_THR_DEFAULT,
+                'maybe_threshold': MAYBE_THR_DEFAULT,
+                'frame_interval': 30
+            }
+        else:
+            return loaded_config
 
     def save_config_to_file(self, path):
         # Gather current values from GUI widgets
@@ -327,7 +340,7 @@ class App(tk.Tk):
         except Exception as e:
             app_logger.error(f"Failed to open help page at {help_url}: {e}")
             messagebox.showerror("Help Error",
-                                      f"Could not open help page. Ensure 'help.html' is bundled correctly.\nError: {e}")
+                                 f"Could not open help page. Ensure 'help.html' is bundled correctly.\nError: {e}")
 
     def show_about(self):
         app_logger.info("Displaying About dialog.")
@@ -372,13 +385,13 @@ class App(tk.Tk):
         progress_bar = ttk.Progressbar(log_window, maximum=100, variable=progress_tk_var)
         progress_bar.pack(fill="x", padx=10, pady=5)
 
-        log_text_widget = scrolledtext.ScrolledText(log_window, width=log_width // 8, height=25, state='disabled', wrap=tk.NONE)
+        log_text_widget = scrolledtext.ScrolledText(log_window, width=log_width // 8, height=25, state='disabled',
+                                                    wrap=tk.NONE)
         log_text_widget.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
         # Add a horizontal scrollbar
         h_scrollbar = tk.Scrollbar(log_text_widget, orient=tk.HORIZONTAL, command=log_text_widget.xview)
         h_scrollbar.pack(side=tk.BOTTOM, fill=tk.X)
         log_text_widget.config(xscrollcommand=h_scrollbar.set)
-
 
         def copy_log_to_clipboard():
             text = log_text_widget.get("1.0", tk.END).strip()
@@ -390,31 +403,29 @@ class App(tk.Tk):
 
         # Corrected: Pass the actual widgets to the ProcessLogInterface constructor
         class ProcessLogInterface:
-            def __init__(self, text_widget, progress_var_instance):
+            def __init__(self, text_widget, progress_var_instance, parent_log_window):  # Added parent_log_window
                 self.process_log_text = text_widget
                 self.progress_var = progress_var_instance
+                self.parent_log_window = parent_log_window  # Store reference to the Toplevel window
 
             def write_log(self, msg):
-                # We are writing to the *internal* scrolledtext widget here, not sys.stdout/stderr
-                # This ensures process-specific logs go to the dedicated window.
-                # If you also want these in app_debug.log, use logger.info(msg) instead
-                self.process_log_text.configure(state='normal')
-                self.process_log_text.insert(tk.END, f"{timestamp()}  {msg}\n")
-                self.process_log_text.see(tk.END)
-                self.process_log_text.configure(state='disabled')
-                # Do NOT call log_window.update() here, it causes the main loop to block.
-                # Instead, use update_idletasks for less frequent updates, or let Tkinter handle it.
-                log_window.update_idletasks()
+                # Check if the window still exists before updating
+                if self.parent_log_window.winfo_exists():
+                    self.process_log_text.configure(state='normal')
+                    self.process_log_text.insert(tk.END, f"{timestamp()}  {msg}\n")
+                    self.process_log_text.see(tk.END)
+                    self.process_log_text.configure(state='disabled')
+                    self.parent_log_window.update_idletasks()
 
-            def set_progress(self, percent):
-                self.progress_var.set(percent)
-                log_window.update_idletasks()  # Use update_idletasks for smoother updates
+            def set_progress(self, percent):  # Added set_progress method
+                # Check if the window still exists before updating
+                if self.parent_log_window.winfo_exists():
+                    self.progress_var.set(percent)
+                    self.parent_log_window.update_idletasks()
 
-        # Instantiate ProcessLogInterface with the local widgets
-        return ProcessLogInterface(log_text_widget, progress_tk_var)
+        return ProcessLogInterface(log_text_widget, progress_tk_var, log_window)  # Pass log_window here
 
     def start_processing(self):
-        # Get latest config from GUI before starting
         config_for_processing = {
             'input_folder': self.input_folder_entry.get(),
             'reference_folder': self.reference_folder_entry.get(),
@@ -426,34 +437,26 @@ class App(tk.Tk):
             'frame_interval': int(self.frame_interval_entry.get()),
         }
 
-        # Save this configuration to the default file
         self.save_config_to_file(
             os.path.join(os.path.dirname(sys.executable) if hasattr(sys, '_MEIPASS') else os.getcwd(),
                          self.config_file_name))
 
         def threaded_run():
             try:
-                # The log_win_interface is created and returned by show_log_window
                 log_win_interface = self.show_log_window()
                 log_win_interface.write_log("Starting processing...")
 
-                # Use the log_win_interface for progress and messages specific to this run
                 reference_encodings = load_reference_faces(
                     config_for_processing['reference_folder'],
-                    log_callback=log_win_interface.write_log  # Pass the specific log function
+                    log_callback=log_win_interface.write_log
                 )
 
-                # Ensure these functions use the log_callback if they print internally
                 est_img, imageslen = estimate_image_analysis_time(config_for_processing['input_folder'])
                 est_vid, framelen = estimate_video_analysis_time(config_for_processing['input_folder'],
                                                                  config_for_processing.get('frame_interval', 30))
                 total_est = est_img + est_vid
                 total_steps = imageslen + framelen
 
-                # Use a Tkinter messagebox for user confirmation on the main thread
-                # This needs to be done carefully from a thread.
-                # A safer approach would be to use a queue or Event to signal the main thread.
-                # For simplicity here, we'll assume messagebox is safe enough for short pauses.
                 proceed = messagebox.askyesno("Confirm",
                                               f"Estimated time for {imageslen} images and {framelen} video frames\nis {format_seconds(total_est)}. Continue?")
 
@@ -461,21 +464,23 @@ class App(tk.Tk):
                     log_win_interface.write_log("Processing cancelled by user.")
                     return
 
-                main_with_progress(config_for_processing, progress_callback=log_win_interface.write_log,
-                                   total_steps=total_steps, reference_encodings=reference_encodings)
+                # Corrected: Pass separate callbacks for messages and progress
+                main_with_progress(
+                    config_for_processing,
+                    message_callback=log_win_interface.write_log,
+                    progress_callback=log_win_interface.set_progress,
+                    total_steps=total_steps,
+                    reference_encodings=reference_encodings
+                )
                 log_win_interface.write_log("Processing complete.")
                 messagebox.showinfo("Processing Complete", "All tasks finished successfully!")
 
             except Exception as e:
-                # Log detailed error to the file logger
                 app_logger.exception("Error during processing:")
-                # Display a user-friendly error in a messagebox
                 messagebox.showerror("Processing Error", f"Processing failed: {e}\n\nCheck app_debug.log for details.")
             finally:
-                # Ensure log_win_interface resources are cleaned up if necessary
                 pass
 
-        # Start the processing in a separate thread to keep the GUI responsive
         threading.Thread(target=threaded_run).start()
 
     def browse_dir(self, entry):
@@ -489,4 +494,3 @@ class App(tk.Tk):
 if __name__ == "__main__":
     app = App()
     app.mainloop()
-
