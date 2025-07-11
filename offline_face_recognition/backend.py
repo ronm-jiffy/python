@@ -297,10 +297,15 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
                 continue
 
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            # fps = cap.get(cv2.CAP_PROP_FPS) # Not used, removed for minimal changes
 
             found_match_in_video = False
-            # frames_processed_for_video = 0 # Not directly used for progress, removed for minimal changes
+
+            # Calculate the number of frames that would be processed for this video
+            # This is used for accurate progress bar updates even if we break early
+            frames_to_process_in_this_video = (frame_count // frame_interval) + (
+                1 if frame_count % frame_interval != 0 else 0)
+
+            processed_frames_in_current_video = 0  # Track frames processed in this specific video
 
             for frame_num in range(0, frame_count, frame_interval):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
@@ -309,9 +314,6 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
                     break
 
                 rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB).copy()
-
-                # The original backend code did not have resize_image for frames here, so not adding it.
-                # If performance is an issue, consider adding: rgb_frame = resize_image(rgb_frame)
 
                 face_locations = face_recognition.face_locations(rgb_frame)
                 face_encodings = face_recognition.face_encodings(rgb_frame, face_locations)
@@ -322,18 +324,24 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
                         found_match_in_video = True
                         break  # Found a match in this frame, no need to check other faces in frame
 
-                if found_match_in_video:
-                    break  # Found a match in this video, no need to check further frames
-
-                # frames_processed_for_video += 1 # Not directly used for progress, removed for minimal changes
-                current_step += 1  # Increment for each frame analyzed
+                processed_frames_in_current_video += 1  # Increment for each frame actually analyzed
+                current_step += 1  # Increment for each frame analyzed globally
                 if progress_callback:
                     progress_callback(int((current_step / total_steps) * 100))
+
+                if found_match_in_video:
+                    # If a match is found, add the remaining *estimated* frames for this video
+                    # to current_step to ensure the progress bar accounts for the 'skipped' work.
+                    remaining_frames_in_video_estimate = frames_to_process_in_this_video - processed_frames_in_current_video
+                    current_step += remaining_frames_in_video_estimate
+                    if progress_callback:
+                        progress_callback(int((current_step / total_steps) * 100))
+                    break  # Found a match in this video, no need to check further frames
 
             cap.release()
 
             if message_callback: message_callback(
-                f"[INFO] Processed video: {video_file.name} total frames={frame_count} took: {time.time() - t0:.1f}s")  # Changed total_frames to frame_count
+                f"[INFO] Processed video: {video_file.name} total frames={frame_count} took: {time.time() - t0:.1f}s")
 
             if found_match_in_video:
                 video_match_folder.mkdir(parents=True, exist_ok=True)
@@ -346,8 +354,6 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
 
         except Exception as e:
             if message_callback: message_callback(f"[ERROR] Failed to process video {video_file.name}: {e}")
-
-        # No extra increment needed here for video files themselves, as progress is frame-based.
 
     return current_step
 
