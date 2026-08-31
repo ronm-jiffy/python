@@ -1,11 +1,20 @@
-import sys
-import os
-import datetime  # For timestamping log entries
-import traceback  # For getting traceback in exception hook
-import logging  # For structured logging
-import webbrowser  # For opening help pages
-import urllib.parse # For constructing file URLs
-import urllib.request
+"""
+Face & Video Classifier Frontend (GUI)
+
+This module provides the Tkinter-based graphical user interface for the Face & Video Classifier.
+It handles:
+- Configuration management (loading/saving YAML configs)
+- Folder selection via file dialogs
+- Processing execution with progress tracking in a separate thread
+- Real-time log display and progress bar updates
+- Help and about dialogs
+
+The application maintains a responsive UI by running heavy processing operations
+in separate threads while keeping the main GUI thread responsive to user input.
+
+Author: Ron Misgav
+Version: 1.0.0
+"""
 
 # --- START: Log File Redirection Setup (BEFORE ANY OTHER IMPORTS OR CODE) ---
 # Determine the log file path
@@ -76,24 +85,79 @@ import os
 import threading
 import yaml
 import pyperclip
+from typing import Dict, Any, Optional, Callable
 # Ensure backend imports are correct. These should be available in the bundled app.
 from backend import main_with_progress, estimate_image_analysis_time, estimate_video_analysis_time, load_reference_faces
 from backend import MAYBE_THR_DEFAULT, MATCH_THR_DEFAULT
 import time
+import subprocess
+import platform
+
+app_logger = logging.getLogger('my_app_logger')
+
+
+class ProcessLogInterface:
+    """
+    Interface for writing logs and progress updates to the processing log window.
+    
+    Thread-safe communication between processing thread and GUI log window.
+    """
+    def __init__(self, text_widget, progress_var_instance, log_window):
+        """
+        Initialize the log interface.
+        
+        Args:
+            text_widget: ScrolledText widget for displaying log messages
+            progress_var_instance: Tkinter IntVar for progress bar
+            log_window: Toplevel window for calling update_idletasks()
+        """
+        self.process_log_text = text_widget
+        self.progress_var = progress_var_instance
+        self.log_window = log_window
+
+    def write_log(self, msg: str) -> None:
+        """
+        Write a message to the log text widget.
+        
+        Args:
+            msg: Log message to display
+        """
+        self.process_log_text.configure(state='normal')
+        self.process_log_text.insert(tk.END, f"{timestamp()}  {msg}\n")
+        self.process_log_text.see(tk.END)
+        self.process_log_text.configure(state='disabled')
+        self.log_window.update_idletasks()
+
+    def set_progress(self, percent: int) -> None:
+        """
+        Update the progress bar.
+        
+        Args:
+            percent: Progress percentage (0-100)
+        """
+        self.progress_var.set(percent)
+        self.log_window.update_idletasks()
+
 
 # Get the logger instance for use throughout the app
 app_logger = logging.getLogger('my_app_logger')
 
 
 ## -----------Common funcitons:--------------
-def timestamp():
-    # This timestamp is used for GUI log, if you implement a GUI log.
-    # For file logs, logging.Formatter handles timestamps.
-    return time.strftime("%d/%m/%Y %H:%M:%S")
+def timestamp() -> str:
+    """Generate formatted timestamp string for log entries."""
 
 
 def format_seconds(seconds: int) -> str:
-    seconds = int(seconds)
+    """
+    Convert seconds to human-readable time format.
+    
+    Args:
+        seconds: Duration in seconds
+        
+    Returns:
+        Formatted string like "5 seconds", "2:30 minutes", or "1:23:45 hours"
+    """
     if seconds < 60:
         return f"{seconds} seconds"
     elif seconds < 3600:
@@ -105,6 +169,78 @@ def format_seconds(seconds: int) -> str:
         minutes = (seconds % 3600) // 60
         sec = seconds % 60
         return f"{hours}:{minutes:02d}:{sec:02d} hours"
+
+
+def open_folder(folder_path: str) -> None:
+    """
+    Open a folder in the system file explorer.
+    
+    Args:
+        folder_path: Path to the folder to open
+    """
+    try:
+        if not os.path.exists(folder_path):
+            app_logger.warning(f"Folder does not exist: {folder_path}")
+            return
+            
+        if platform.system() == 'Windows':
+            os.startfile(folder_path)
+        elif platform.system() == 'Darwin':
+            subprocess.Popen(['open', folder_path])
+        else:  # Linux
+            subprocess.Popen(['xdg-open', folder_path])
+        app_logger.info(f"Opened folder: {folder_path}")
+    except Exception as e:
+        app_logger.error(f"Failed to open folder {folder_path}: {e}")
+
+
+def validate_config(config: Dict[str, Any]) -> tuple:
+    """
+    Validate configuration values.
+    
+    Checks:
+    - Thresholds are in range [0.0, 1.0]
+    - Match threshold < Maybe threshold
+    - Folders exist and are readable
+    - Frame interval is positive integer
+    
+    Args:
+        config: Configuration dictionary to validate
+        
+    Returns:
+        Tuple of (is_valid, error_message) where error_message is None if valid
+    """
+    try:
+        match_thr = float(config.get('match_threshold', MATCH_THR_DEFAULT))
+        maybe_thr = float(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
+        frame_int = int(config.get('frame_interval', 30))
+        
+        # Validate thresholds
+        if not (0.0 <= match_thr <= 1.0):
+            return False, f"Match threshold must be between 0.0 and 1.0, got {match_thr}"
+        if not (0.0 <= maybe_thr <= 1.0):
+            return False, f"Maybe threshold must be between 0.0 and 1.0, got {maybe_thr}"
+        if match_thr >= maybe_thr:
+            return False, f"Match threshold ({match_thr}) must be less than Maybe threshold ({maybe_thr})"
+        
+        # Validate frame interval
+        if frame_int <= 0:
+            return False, f"Frame interval must be positive integer, got {frame_int}"
+        
+        # Validate folders exist
+        ref_folder = config.get('reference_folder', '')
+        if ref_folder and not os.path.isdir(ref_folder):
+            return False, f"Reference folder does not exist: {ref_folder}"
+        
+        input_folder = config.get('input_folder', '')
+        if input_folder and not os.path.isdir(input_folder):
+            return False, f"Input folder does not exist: {input_folder}"
+        
+        return True, None
+    except ValueError as e:
+        return False, f"Invalid configuration value: {e}"
+    except Exception as e:
+        return False, f"Configuration validation error: {e}"
 
 
 ## ----------------------------------
@@ -220,8 +356,6 @@ class App(tk.Tk):
             ("Video Match Folder", 'video_match_folder')
         ]
 
-        self.entries = {}  # Store Entry widgets here
-
         for i, (label, key) in enumerate(fields):
             tk.Label(self, text=label).grid(row=i, column=0, sticky='e', padx=5, pady=5)
             entry = tk.Entry(self, width=50)
@@ -230,13 +364,6 @@ class App(tk.Tk):
             btn = tk.Button(self, text="Browse", command=lambda e=entry: self.browse_dir(e))
             btn.grid(row=i, column=2, padx=5, pady=5)
             setattr(self, f"{key}_entry", entry)  # Set as instance attribute for easy access
-
-        # Ensure all are attributes after creation loop
-        self.input_folder_entry = getattr(self, 'input_folder_entry')
-        self.reference_folder_entry = getattr(self, 'reference_folder_entry')
-        self.match_folder_entry = getattr(self, 'match_folder_entry')
-        self.maybe_folder_entry = getattr(self, 'maybe_folder_entry')
-        self.video_match_folder_entry = getattr(self, 'video_match_folder_entry')
 
         tk.Label(self, text="Match Threshold").grid(row=6, column=0, sticky='e', padx=5)
         self.match_thresh_scale = tk.Scale(self, from_=0.0, to=1.0, resolution=0.01, orient=tk.HORIZONTAL, length=200)
@@ -388,30 +515,8 @@ class App(tk.Tk):
         copy_button = tk.Button(log_window, text="Copy Log", command=copy_log_to_clipboard)
         copy_button.pack(pady=5)
 
-        # Corrected: Pass the actual widgets to the ProcessLogInterface constructor
-        class ProcessLogInterface:
-            def __init__(self, text_widget, progress_var_instance):
-                self.process_log_text = text_widget
-                self.progress_var = progress_var_instance
-
-            def write_log(self, msg):
-                # We are writing to the *internal* scrolledtext widget here, not sys.stdout/stderr
-                # This ensures process-specific logs go to the dedicated window.
-                # If you also want these in app_debug.log, use logger.info(msg) instead
-                self.process_log_text.configure(state='normal')
-                self.process_log_text.insert(tk.END, f"{timestamp()}  {msg}\n")
-                self.process_log_text.see(tk.END)
-                self.process_log_text.configure(state='disabled')
-                # Do NOT call log_window.update() here, it causes the main loop to block.
-                # Instead, use update_idletasks for less frequent updates, or let Tkinter handle it.
-                log_window.update_idletasks()
-
-            def set_progress(self, percent):
-                self.progress_var.set(percent)
-                log_window.update_idletasks()  # Use update_idletasks for smoother updates
-
-        # Instantiate ProcessLogInterface with the local widgets
-        return ProcessLogInterface(log_text_widget, progress_tk_var)
+        # Instantiate ProcessLogInterface with the log window and widgets
+        return ProcessLogInterface(log_text_widget, progress_tk_var, log_window)
 
     def start_processing(self):
         # Get latest config from GUI before starting
@@ -425,6 +530,13 @@ class App(tk.Tk):
             'maybe_threshold': float(self.maybe_thresh_scale.get()),
             'frame_interval': int(self.frame_interval_entry.get()),
         }
+        
+        # Validate configuration before processing
+        is_valid, error_msg = validate_config(config_for_processing)
+        if not is_valid:
+            app_logger.error(f"Configuration validation failed: {error_msg}")
+            messagebox.showerror("Configuration Error", f"Invalid configuration:\n{error_msg}")
+            return
 
         # Save this configuration to the default file
         self.save_config_to_file(
@@ -461,10 +573,27 @@ class App(tk.Tk):
                     log_win_interface.write_log("Processing cancelled by user.")
                     return
 
-                main_with_progress(config_for_processing, progress_callback=log_win_interface.write_log,
+                main_with_progress(config_for_processing, progress_callback=log_win_interface.set_progress,
                                    total_steps=total_steps, reference_encodings=reference_encodings)
                 log_win_interface.write_log("Processing complete.")
-                messagebox.showinfo("Processing Complete", "All tasks finished successfully!")
+                
+                # Offer to open output folders
+                match_folder = config_for_processing.get('match_folder', '')
+                maybe_folder = config_for_processing.get('maybe_folder', '')
+                video_folder = config_for_processing.get('video_match_folder', '')
+                
+                open_results = messagebox.askyesno(
+                    "Processing Complete", 
+                    "All tasks finished successfully!\n\nWould you like to open the output folders?"
+                )
+                
+                if open_results:
+                    if os.path.isdir(match_folder):
+                        open_folder(match_folder)
+                    if os.path.isdir(maybe_folder):
+                        open_folder(maybe_folder)
+                    if os.path.isdir(video_folder):
+                        open_folder(video_folder)
 
             except Exception as e:
                 # Log detailed error to the file logger

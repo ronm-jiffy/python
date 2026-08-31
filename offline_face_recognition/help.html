@@ -153,7 +153,7 @@ frame_interval: 30
                 <ul>
                     <li><strong>Paths:</strong> You can use full paths (like <code>C:/...</code>) or relative paths (like <code>./match</code>). Relative paths are relative to the location of the executable.</li>
                     <li><strong>Thresholds:</strong> As explained above, lower numbers mean stricter matching.</li>
-                    <li><strong>frame_interval:</strong> For videos, this tells the software how many frames to skip between checks. A value of 30 means it will analyze roughly one frame per second for a 30fps video. Increasing this value will speed up video processing but might miss a fleeting appearance.</li>
+                    <li><strong>frame_interval:</strong> For videos, this tells the software how many frames to skip between checks. A value of 30 means it will analyze every 30th frame (approximately one frame per second for 30fps video, or one frame per 1.5 seconds for 20fps video). Increasing this value will speed up video processing but might miss a fleeting appearance. Decreasing it makes processing slower but more thorough.</li>
                 </ul>
             </section>
         </main>

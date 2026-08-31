@@ -1,26 +1,76 @@
+"""
+Face and Video Recognition Backend Module
+
+This module provides the core functionality for the Face & Video Classifier application.
+It handles loading reference face encodings, analyzing images and videos for face matches,
+and organizing results into match/maybe folders based on configurable similarity thresholds.
+
+Main workflow:
+1. Load and validate reference face images from a folder
+2. Generate face encodings and select top quality faces with diversity
+3. Process input images/videos to find matching faces
+4. Copy matching files to appropriate output folders
+
+Configuration File Format (YAML):
+    input_folder: Path to folder containing images/videos to scan
+    reference_folder: Path to folder containing reference face images
+    match_folder: Output folder for confident matches (distance < match_threshold)
+    maybe_folder: Output folder for potential matches (match_threshold < distance < maybe_threshold)
+    video_match_folder: Output folder for matched videos
+    match_threshold: Distance threshold for confident matches (default: 0.35, range: 0.0-1.0)
+    maybe_threshold: Distance threshold for potential matches (default: 0.5, range: 0.0-1.0)
+    frame_interval: For videos, process every Nth frame (default: 30)
+
+Distance Scores:
+    - 0.0 = Perfect match (identical faces)
+    - 0.35 = Very similar (confident match)
+    - 0.5 = Similar (potential match, review recommended)
+    - 1.0 = Completely different (no match)
+
+Author: Ron Misgav
+Version: 1.0.0
+"""
+
 import os
 import sys
 import cv2
 import face_recognition
 import shutil
 from pathlib import Path
-from typing import Callable
+from typing import Callable, List, Dict, Tuple, Optional
 from tqdm import tqdm
 import time
 import numpy as np
 from sklearn.metrics.pairwise import cosine_distances
+import logging
 
-MAX_DIMENSION = 2000       # pixels;  maximum image size - to improve speed
-PER_FRAME_ESTIMATION = 2.5 # seconds; process estimation per image (max dimension 2000)
-MATCH_THR_DEFAULT = 0.35
-MAYBE_THR_DEFAULT = 0.5
+# Configure logger for this module
+logger = logging.getLogger(__name__)
+if not logger.handlers:
+    logger.addHandler(logging.NullHandler())
 
+
+# Processing optimization constants
+MAX_DIMENSION = 2000       # pixels; maximum image size to improve processing speed
+PER_FRAME_ESTIMATION = 2.5 # seconds; estimated processing time per image (max dimension 2000)
+
+# Face matching thresholds (distance scores from 0.0=perfect match to 1.0=complete mismatch)
+MATCH_THR_DEFAULT = 0.35   # Strict threshold for confident matches
+MAYBE_THR_DEFAULT = 0.5    # Upper threshold for potential matches requiring review
+
+# Supported file formats
 video_extensions = ('.mp4', '.avi', '.mov', '.mkv')
 image_extensions = ('.jpg', '.jpeg', '.png', '.bmp', '.tiff')
 
-def load_config(config_path='config.yaml'):
+def load_config(config_path: str = 'config.yaml') -> str:
     """
     Get the absolute path to a resource, works for development and for PyInstaller.
+    
+    Args:
+        config_path: Relative path to the config file (default: 'config.yaml')
+        
+    Returns:
+        Absolute path to the config file
     """
     if hasattr(sys, '_MEIPASS'):
         # If running as a bundled executable
@@ -28,7 +78,27 @@ def load_config(config_path='config.yaml'):
     # If running as a normal Python script
     return os.path.join(os.path.abspath("."), config_path)
 
-def score_diversity_from_top(scored_faces, top_n, diversity_threshold):
+def score_diversity_from_top(
+    scored_faces: List[Dict], 
+    top_n: int, 
+    diversity_threshold: float
+) -> List[Dict]:
+    """
+    Filter faces by diversity, keeping top-N quality faces and adding diverse alternatives.
+    
+    This implements a two-step strategy for robust face recognition:
+    1. All top_n highest-quality faces are always included (marked with diversity=inf)
+    2. Additional faces are included if they are sufficiently different from the top-N set
+       (diversity score > diversity_threshold)
+    
+    Args:
+        scored_faces: List of face dicts with 'encoding' and 'score' keys
+        top_n: Number of top-quality faces to always include
+        diversity_threshold: Minimum diversity score (cosine distance) for additional faces
+        
+    Returns:
+        Filtered list of face dicts with added 'diversity' field, sorted by diversity (descending)
+    """
 
     encodings = [x['encoding'] for x in scored_faces]
     dist_matrix = cosine_distances(encodings)  # shape: (N, N)
@@ -48,7 +118,31 @@ def score_diversity_from_top(scored_faces, top_n, diversity_threshold):
     sorted_by_div = sorted(scored_faces, key=lambda x: x['diversity'], reverse=True)
     return [face for face in sorted_by_div if face['diversity'] > diversity_threshold]
 
-def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
+def load_reference_faces(
+    reference_folder: str, 
+    log_callback: Optional[Callable[[str], None]] = None, 
+    top_n: int = 5,
+    progress_callback: Optional[Callable[[int], None]] = None
+) -> List[np.ndarray]:
+    """
+    Load and filter reference face encodings from a folder.
+    
+    Performs quality checks on reference images including:
+    - Face detection (exactly 1 face per image)
+    - Minimum face size (at least 10,000 pixels)
+    - Image sharpness (Laplacian variance > 50)
+    - Brightness levels (80-180 on 0-255 scale)
+    - Diversity filtering to ensure varied angles/lighting
+    
+    Args:
+        reference_folder: Path to folder containing reference images
+        log_callback: Optional callback function for logging messages (receives message string)
+        top_n: Number of highest-quality faces to select as baseline (default: 5)
+        progress_callback: Optional callback for progress updates (receives percentage 0-100)
+        
+    Returns:
+        List of face encodings (numpy arrays) ready for comparison
+    """
     # Thresholds
     MIN_FACE_SIZE = 10000
     MIN_SHARPNESS_SCORE = 50
@@ -68,7 +162,12 @@ def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
     if log_callback:
         log_callback(f"[INFO] Analyzing {len(image_paths)} reference image(s)...")
 
-    for image_file in image_paths:
+    for idx, image_file in enumerate(image_paths):
+        # Report progress
+        if progress_callback:
+            progress = int((idx / len(image_paths)) * 100)
+            progress_callback(progress)
+        
         image_name = image_file.name
         image = face_recognition.load_image_file(image_file)
         boxes = face_recognition.face_locations(image)
@@ -126,7 +225,7 @@ def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
 
     for image_file, encoding, face_size, sharpness in face_info:
         face_size_norm = face_size / max_face_size
-        score = sharpness + (face_size_norm * sharpness)  # Boost large sharp faces
+        score = sharpness * (1 + face_size_norm)  # Boost large sharp faces
         scored_faces.append({'score': score, 'image_file': image_file, 'encoding':encoding})
 
     # Sort by score descending
@@ -150,36 +249,57 @@ def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
 
 
 
-def estimate_image_analysis_time(source_folder: str):
+def estimate_image_analysis_time(source_folder: str) -> Tuple[float, int]:
+    """
+    Estimate processing time and count images in a folder.
+    
+    Args:
+        source_folder: Path to folder containing images
+        
+    Returns:
+        Tuple of (estimated_seconds, image_count)
+    """
     image_files = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in image_extensions]
     estimated_per_image = PER_FRAME_ESTIMATION
     images_estimate = float(len(image_files)) * estimated_per_image
-    print(f"[INFO] Found {len(image_files)} images to analyze, ~{images_estimate}")
+    logger.info(f"Found {len(image_files)} images to analyze, ~{images_estimate:.1f} seconds estimated")
     return images_estimate, len(image_files)
 
-def estimate_video_analysis_time(source_folder: str, frame_interval: int):
+def estimate_video_analysis_time(source_folder: str, frame_interval: int) -> Tuple[float, int]:
+    """
+    Estimate video processing time and count frames to analyze.
+    
+    Scans all video files and estimates based on frame_interval sampling.
+    
+    Args:
+        source_folder: Path to folder containing video files
+        frame_interval: Process every Nth frame (e.g., 30 = every 30th frame)
+        
+    Returns:
+        Tuple of (estimated_seconds, total_frames_to_process)
+    """
     total_frames_to_check = 0
     video_paths = [p for p in Path(source_folder).rglob("*") if p.suffix.lower() in video_extensions]
-    print(f"[INFO] Found {len(video_paths)} video files to scan...")
+    logger.info(f"Found {len(video_paths)} video files to scan...")
 
     for video_path in video_paths:
         try:
             cap = cv2.VideoCapture(str(video_path))
             if not cap.isOpened():
-                print(f"[WARNING] Could not open video: {video_path}")
+                logger.warning(f"Could not open video: {video_path}")
                 continue
 
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             cap.release()
             est_frames = int(frame_count // frame_interval)
 
-            print(f"[DEBUG] {video_path.name}: {frame_count} frames, ~{est_frames} to analyze")
+            logger.debug(f"{video_path.name}: {frame_count} frames, ~{est_frames} to analyze")
             total_frames_to_check += est_frames
         except Exception as e:
-            print(f"[ERROR] While analyzing {video_path}: {e}")
+            logger.error(f"While analyzing {video_path}: {e}")
 
     est_seconds = total_frames_to_check * 0.4
-    print(f"[INFO] Estimated {total_frames_to_check} frames to analyze, ~{int(est_seconds)} seconds")
+    logger.info(f"Estimated {total_frames_to_check} frames to analyze, ~{int(est_seconds)} seconds")
     return est_seconds, total_frames_to_check
 
 def confirm_or_abort(estimated_seconds):
@@ -190,13 +310,51 @@ def confirm_or_abort(estimated_seconds):
         print("Aborted by user.")
         sys.exit(0)
 
-def resize_image(image_large, max_dim=MAX_DIMENSION):
+def resize_image(image_large: np.ndarray, max_dim: int = MAX_DIMENSION) -> np.ndarray:
+    """
+    Resize image to fit within max dimension while maintaining aspect ratio.
+    
+    Used to speed up processing by reducing image size before face detection.
+    
+    Args:
+        image_large: Input image as numpy array
+        max_dim: Maximum width or height in pixels (default: 2000)
+        
+    Returns:
+        Resized image maintaining aspect ratio
+    """
     h, w = image_large.shape[:2]
     scale = min(MAX_DIMENSION / h, MAX_DIMENSION / w, 1.0)
     image = cv2.resize(image_large, (0, 0), fx=scale, fy=scale)
     return image
 
-def process_images(config, reference_encodings, log_callback=None, progress_callback=None):
+def process_images(
+    config: Dict, 
+    reference_encodings: List[np.ndarray], 
+    log_callback: Optional[Callable[[str], None]] = None, 
+    progress_callback: Optional[Callable[[], None]] = None
+) -> None:
+    """
+    Process all images in input folder and sort by face matching.
+    
+    Compares faces in each image against reference encodings and copies
+    matched/maybe images to respective output folders with distance scores.
+    
+    Output folder naming convention:
+    - match_folder: Confident matches (distance < match_threshold)
+    - maybe_folder: Potential matches requiring review (match_threshold < distance < maybe_threshold)
+    
+    Args:
+        config: Configuration dict with:
+            - 'input_folder': Source folder for images
+            - 'match_folder': Output folder for confident matches
+            - 'maybe_folder': Output folder for potential matches
+            - 'match_threshold': Distance threshold for confident matches
+            - 'maybe_threshold': Distance threshold for potential matches
+        reference_encodings: List of reference face encodings
+        log_callback: Optional callback for logging messages
+        progress_callback: Optional callback invoked after each image processed
+    """
     source = Path(config['input_folder'])
     match_folder = Path(config['match_folder'])
     maybe_folder = Path(config['maybe_folder'])
@@ -206,32 +364,71 @@ def process_images(config, reference_encodings, log_callback=None, progress_call
 
     for image_file in tqdm(image_files, desc="Processing data", file=sys.stderr):
         t0=time.time()
-        large_image = face_recognition.load_image_file(image_file)
-        image = resize_image(large_image)
-        boxes = face_recognition.face_locations(image)
-        encodings = face_recognition.face_encodings(image, boxes)
-        if not encodings:
-            continue
-        min_dist=float('inf')
-        for face in encodings:
-            distances = face_recognition.face_distance(reference_encodings, face)
-            min_dist = min(distances)
-            match_threshold = float(config.get('match_threshold', MATCH_THR_DEFAULT))
-            maybe_threshold = float(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
-            new_name = f"{image_file.stem}_d{min_dist:.3f}{image_file.suffix}"
-            if min_dist < match_threshold:
-                shutil.copy(image_file, match_folder / new_name)
-                break
-            elif min_dist < maybe_threshold:
-                shutil.copy(image_file, maybe_folder / new_name)
-                break
-        if progress_callback:
-            log_callback(msg=f"[NOTICE] Scanned image: {image_file.name}: distance={min_dist:.3f}  took: {time.time() - t0:.1f}")
-            progress_callback()
+        try:
+            large_image = face_recognition.load_image_file(image_file)
+            image = resize_image(large_image)
+            boxes = face_recognition.face_locations(image)
+            encodings = face_recognition.face_encodings(image, boxes)
+            if not encodings:
+                if log_callback:
+                    log_callback(f"[NOTICE] No faces found in image: {image_file.name}")
+                if progress_callback:
+                    progress_callback()
+                continue
+            min_dist = float('inf')
+            for face in encodings:
+                distances = face_recognition.face_distance(reference_encodings, face)
+                dist = min(distances)
+                if dist < min_dist:
+                    min_dist = dist
+                match_threshold = float(config.get('match_threshold', MATCH_THR_DEFAULT))
+                maybe_threshold = float(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
+                if dist < match_threshold:
+                    new_name = f"{image_file.stem}_d{dist:.3f}{image_file.suffix}"
+                    shutil.copy(image_file, match_folder / new_name)
+                    break
+                elif dist < maybe_threshold:
+                    new_name = f"{image_file.stem}_d{dist:.3f}{image_file.suffix}"
+                    shutil.copy(image_file, maybe_folder / new_name)
+                    break
+            if log_callback:
+                log_callback(f"[INFO] Scanned image: {image_file.name}: distance={min_dist:.3f}  took: {time.time() - t0:.1f}s")
+            if progress_callback:
+                progress_callback()
+        except Exception as e:
+            if log_callback:
+                log_callback(f"[ERROR] Failed to process image {image_file.name}: {e}")
+            logger.error(f"Error processing image {image_file}: {e}")
+            if progress_callback:
+                progress_callback()
 
 
 
-def process_videos(config, reference_encodings, log_callback=None, progress_callback=None):
+def process_videos(
+    config: Dict, 
+    reference_encodings: List[np.ndarray], 
+    log_callback: Optional[Callable[[str], None]] = None, 
+    progress_callback: Optional[Callable[[], None]] = None
+) -> None:
+    """
+    Process all videos in input folder and copy matched videos to output.
+    
+    Scans videos at frame_interval spacing for face matches. Copies entire video
+    to output folder if any frames match, with match count in filename.
+    
+    Output naming convention:
+    - video_match_folder: Videos with faces matching reference encodings
+    
+    Args:
+        config: Configuration dict with:
+            - 'input_folder': Source folder for videos
+            - 'video_match_folder': Output folder for matched videos
+            - 'match_threshold': Distance threshold for face matches
+            - 'frame_interval': Process every Nth frame
+        reference_encodings: List of reference face encodings
+        log_callback: Optional callback for logging messages
+        progress_callback: Optional callback invoked after each frame processed
+    """
     source_folder = Path(config['input_folder'])
     output = Path(config['video_match_folder'])
     output.mkdir(parents=True, exist_ok=True)
@@ -292,7 +489,24 @@ def main():
     process_images(config, reference_encodings)
     process_videos(config, reference_encodings)
 
-def main_with_progress(config, progress_callback: Callable = None, total_steps=None, reference_encodings=None):
+def main_with_progress(
+    config: Dict, 
+    progress_callback: Optional[Callable] = None, 
+    total_steps: Optional[int] = None, 
+    reference_encodings: Optional[List[np.ndarray]] = None
+) -> None:
+    """
+    Main processing pipeline with progress tracking.
+    
+    Processes both images and videos in sequence, with progress updates.
+    Progress callback receives percent parameter for progress bar updates.
+    
+    Args:
+        config: Configuration dictionary with folder paths and thresholds
+        progress_callback: Optional callback that receives percent (0-100) for progress
+        total_steps: Total number of images/frames to process (for percent calculation)
+        reference_encodings: List of reference face encodings to match against
+    """
     def wrapped_callback(msg=None, percent=None):
         if progress_callback:
             progress_callback(msg=msg, percent=percent)
