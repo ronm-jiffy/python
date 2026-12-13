@@ -87,11 +87,13 @@ class Config:
     gdrive_enabled: bool = field(default_factory=lambda: _bool("GDRIVE_ENABLED", True))
     # Either give a folder ID (requires full "drive" scope) or a folder name the app creates.
     gdrive_folder_id: str = field(default_factory=lambda: _str("GDRIVE_FOLDER_ID"))
-    gdrive_folder_name: str = field(default_factory=lambda: _str("GDRIVE_FOLDER_NAME", "Suno Songs"))
-    # Drive layout. "music": the Drive folder holds only the mp3s (sync it to a phone / music player);
-    # covers + lyrics + info go to a separate folder next to it. "folders": same tree as FOLDER_LAYOUT.
+    gdrive_folder_name: str = field(default_factory=lambda: _str("GDRIVE_FOLDER_NAME", "audio/synced/suno_songs"))
+    # Drive layout. "music": GDRIVE_FOLDER_NAME holds only the mp3s + .lrc timed lyrics (sync it to a
+    # phone / music player); covers, lyrics .txt and info .json go to GDRIVE_EXTRAS_FOLDER.
+    # "folders": everything together in month folders, like FOLDER_LAYOUT. Folder names may be paths
+    # from My Drive, e.g. "audio/synced/suno_songs".
     gdrive_layout: str = field(default_factory=lambda: _str("GDRIVE_LAYOUT", "music").lower())
-    gdrive_extras_folder: str = field(default_factory=lambda: _str("GDRIVE_EXTRAS_FOLDER", "Suno Songs - files"))
+    gdrive_extras_folder: str = field(default_factory=lambda: _str("GDRIVE_EXTRAS_FOLDER", "audio/suno_sync_extras"))
     gdrive_client_secret: str = field(
         default_factory=lambda: _str("GDRIVE_CLIENT_SECRET", "/data/google_client_secret.json")
     )

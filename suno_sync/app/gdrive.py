@@ -14,6 +14,7 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
 from .config import Config
@@ -85,7 +86,14 @@ class Drive:
                 raise RuntimeError("Google token invalid - re-run auth-drive")
         self.svc = build("drive", "v3", credentials=creds, cache_discovery=False)
         self._folder_cache: dict[tuple[str, str], str] = {}
-        self.root_id = cfg.gdrive_folder_id or self.ensure_folder(cfg.gdrive_folder_name, parent="root")
+        self.root_id = cfg.gdrive_folder_id or self.ensure_path(cfg.gdrive_folder_name)
+
+    def ensure_path(self, path: str, parent: str = "root") -> str:
+        """Folder id for a path like "audio/synced/suno_songs" (created as needed)."""
+        for part in [p for p in path.replace("\\", "/").split("/") if p.strip()]:
+            parent = self.ensure_folder(part.strip(), parent)
+        return parent
+
 
     def ensure_folder(self, name: str, parent: str) -> str:
         key = (parent, name)
@@ -106,19 +114,22 @@ class Drive:
         self._folder_cache[key] = fid
         return fid
 
-    def parent_of(self, file_id: str) -> str:
-        parents = self.svc.files().get(fileId=file_id, fields="parents").execute().get("parents") or ["root"]
-        return parents[0]
+    def parent_of(self, file_id: str) -> str | None:
+        """Parent folder id, or None at the top (My Drive itself isn't visible with the drive.file scope)."""
+        try:
+            parents = self.svc.files().get(fileId=file_id, fields="parents").execute().get("parents")
+        except HttpError:
+            return None
+        return parents[0] if parents else None
 
-    def move(self, file_id: str, new_parent: str) -> bool:
-        """Move a file into new_parent (keeps its id, so share links stay valid). True if it moved."""
+    def move(self, file_id: str, new_parent: str) -> list[str]:
+        """Move a file into new_parent (keeps its id, so share links stay valid). Returns the folders it left."""
         cur = self.svc.files().get(fileId=file_id, fields="parents").execute().get("parents", [])
         if cur == [new_parent]:
-            return False
-        self.svc.files().update(
-            fileId=file_id, addParents=new_parent, removeParents=",".join(p for p in cur if p != new_parent), fields="id"
-        ).execute()
-        return True
+            return []
+        old = [p for p in cur if p != new_parent]
+        self.svc.files().update(fileId=file_id, addParents=new_parent, removeParents=",".join(old), fields="id").execute()
+        return old
 
     def find_any(self, name: str) -> list[str]:
         """Ids of non-trashed files with this name that the app can see (it only sees its own files)."""

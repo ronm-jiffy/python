@@ -230,13 +230,14 @@ class Syncer:
 
         drive = info.setdefault("drive", {})
         drive["mp3"] = self.drive.upload(out_dir / files["mp3"], music_parent, "audio/mpeg", desc)
+        # .lrc sits next to the mp3 (same name), where music players look for timed lyrics.
+        if files.get("lrc") and (out_dir / files["lrc"]).is_file():
+            drive["lrc"] = self.drive.upload(out_dir / files["lrc"], music_parent, "text/plain")
         cover = files.get("cover")
         if cover and (out_dir / cover).is_file() and (cfg.upload_image_file or cfg.gdrive_link_sharing):
             drive["cover"] = self.drive.upload(out_dir / cover, extra_parent, "image/jpeg")
-        if cfg.upload_lyrics_file:
-            for key in ("lyrics", "lrc"):
-                if files.get(key) and (out_dir / files[key]).is_file():
-                    drive[key] = self.drive.upload(out_dir / files[key], extra_parent, "text/plain")
+        if cfg.upload_lyrics_file and files.get("lyrics") and (out_dir / files["lyrics"]).is_file():
+            drive["lyrics"] = self.drive.upload(out_dir / files["lyrics"], extra_parent, "text/plain")
 
         # Info json last, so it contains the Drive ids the static player needs.
         info_path = out_dir / f"{base}.json"
@@ -312,8 +313,8 @@ class Syncer:
         assert self.drive
         root = self.drive.root_id
         if self.cfg.gdrive_layout == "music":
-            if not getattr(self, "_extras_id", None):  # sibling of the music folder, not inside it
-                self._extras_id = self.drive.ensure_folder(self.cfg.gdrive_extras_folder, self.drive.parent_of(root))
+            if not getattr(self, "_extras_id", None):
+                self._extras_id = self.drive.ensure_path(self.cfg.gdrive_extras_folder)
             return root, self._extras_id
         parent = root
         for part in Path(sub).parts if sub else ():
@@ -325,6 +326,7 @@ class Syncer:
         assert self.drive
         root = self.cfg.local_dir
         moved = 0
+        old_folders: set[str] = set()
         for info_path in sorted(root.rglob("*.json")):
             info = songinfo.read(info_path)
             if not info or not info.get("drive", {}).get("mp3"):
@@ -338,18 +340,32 @@ class Syncer:
                     if len(ids) == 1:
                         drive[key] = ids[0]
             for key, fid in drive.items():
-                if fid and self.drive.move(fid, music_parent if key == "mp3" else extra_parent):
-                    moved += 1
+                if not fid:
+                    continue
+                left = self.drive.move(fid, music_parent if key in ("mp3", "lrc") else extra_parent)
+                old_folders.update(left)
+                moved += bool(left)
             songinfo.write(info_path, info)
             log.info("Arranged '%s' (%s layout)", info.get("title"), self.cfg.gdrive_layout)
-        if self.cfg.gdrive_layout == "music":  # remove the old, now empty, sub-folders of the music folder
-            for f in self.drive.subfolders(self.drive.root_id):
-                for g in self.drive.subfolders(f["id"]):
-                    if self.drive.is_empty(g["id"]):
-                        self.drive.trash(g["id"])
-                if self.drive.is_empty(f["id"]):
-                    self.drive.trash(f["id"])
-                    log.info("Removed empty Drive folder '%s' (in Drive's trash)", f["name"])
+        # Trash folders the app emptied (and their emptied parents), never the folders in use.
+        keep = {"root"}  # walking up from the folders in use also reaches My Drive itself
+        for start in (self.drive.root_id, self._drive_parents("")[1]):
+            f = start
+            while f and f not in keep:
+                keep.add(f)
+                f = self.drive.parent_of(f)
+        todo = list(old_folders)
+        while todo:
+            f = todo.pop()
+            if f in keep or not self.drive.is_empty(f):
+                continue
+            parent = self.drive.parent_of(f)
+            name = self.drive.svc.files().get(fileId=f, fields="name").execute().get("name", f)
+            self.drive.trash(f)
+            keep.add(f)
+            log.info("Removed empty Drive folder '%s' (in Drive's trash)", name)
+            if parent:
+                todo.append(parent)
         log.info("Drive reorganised: %d files moved", moved)
         return moved
 

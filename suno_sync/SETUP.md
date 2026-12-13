@@ -60,7 +60,7 @@ A personal Google account needs an OAuth "Desktop app" client.
 
    You can also run the auth on your PC and copy `data/google_token.json` to the server.
 
-By default the app creates a folder **"Suno Songs"** in your My Drive (`GDRIVE_FOLDER_NAME`) and only has access to files it created (`drive.file` scope). To use an existing folder, set `GDRIVE_FOLDER_ID` (the id from the folder URL). That needs the full Drive scope, so run `auth-drive` again after changing it.
+By default the app creates **`audio/synced/suno_songs`** (MP3s + `.lrc`, `GDRIVE_FOLDER_NAME`) and **`audio/suno_sync_extras`** (covers, lyrics, info, `GDRIVE_EXTRAS_FOLDER`) in your My Drive, and only has access to files it created (`drive.file` scope). To use an existing folder, set `GDRIVE_FOLDER_ID` (the id from the folder URL). That needs the full Drive scope, so run `auth-drive` again after changing it.
 
 ## 3. Configure & run
 
