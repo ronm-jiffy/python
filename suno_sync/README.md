@@ -36,14 +36,13 @@ Treat this cookie like a password: anyone who has it can use your Suno account.
 
 ## 2. Google Drive access (one time)
 
-A personal Google account needs an OAuth "Desktop app" client:
+A personal Google account needs an OAuth "Desktop app" client.
 
-1. Go to https://console.cloud.google.com/, create a project (e.g. `suno-sync`).
-2. **APIs & Services → Library →** enable **Google Drive API**.
-3. **APIs & Services → OAuth consent screen**: User type *External*, fill the app name and your email, and add yourself under **Test users**.
-   *Tip:* After setup, click **Publish app** ("In production"; no verification is needed for personal use). In "Testing" mode, Google expires refresh tokens after 7 days.
-4. **Credentials → Create credentials → OAuth client ID → Desktop app**. Download the JSON and save it as `data/google_client_secret.json`.
-5. Authorise (creates `data/google_token.json`):
+**Already done** in the Google Cloud project **suno-sync** (`suno-sync-517609`): the Google Drive API is enabled, the sign-in screen is set up (External, In production), and there's a Desktop client named **suno-sync home server**. Its secret was deliberately *not* downloaded on the work PC. On the home PC:
+
+1. Open https://console.cloud.google.com/auth/clients?project=suno-sync-517609 and click **suno-sync home server**.
+2. Click **Add secret**, then download the JSON for the new secret. Save it as `data/google_client_secret.json`. You can then disable/delete the old, never-downloaded secret on the same page.
+3. Authorise (creates `data/google_token.json`):
 
    **On the same machine as your browser:**
    ```powershell
