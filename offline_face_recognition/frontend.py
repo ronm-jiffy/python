@@ -62,7 +62,7 @@ try:
     sys.excepthook = custom_exception_hook
 
 except Exception as e:
-    # Fallback if logging setup itself fails (very rare, usually due to permission issues)
+    # Fallback if logging setup itself fails (very very rare, usually due to permission issues)
     # Print to original stderr as a last resort
     sys.__stderr__.write(f"FATAL: Could not set up logging: {e}\n")
     pass  # In a production app, you might just silently fail logging setup if it's not critical.
@@ -77,7 +77,8 @@ import threading
 import yaml
 import pyperclip
 # Ensure backend imports are correct. These should be available in the bundled app.
-from backend import main_with_progress, estimate_image_analysis_time, estimate_video_analysis_time, load_reference_faces
+from backend import main_with_progress, estimate_image_analysis_time, estimate_video_analysis_time, \
+    load_reference_faces, estimate_reference_analysis_time
 from backend import MAYBE_THR_DEFAULT, MATCH_THR_DEFAULT
 import time
 
@@ -380,11 +381,27 @@ class App(tk.Tk):
         log_window.lift()
         log_window.focus_force()
 
-        # These are local variables within this function's scope
-        progress_tk_var = tk.IntVar(log_window)
-        progress_bar = ttk.Progressbar(log_window, maximum=100, variable=progress_tk_var)
-        progress_bar.pack(fill="x", padx=10, pady=5)
+        # --- Progress Bar Setup ---
+        # Define styles for progress bar colors and thickness
+        s = ttk.Style()
+        s.theme_use('clam')  # Or 'alt', 'default', 'classic'
+        # Increased thickness in style configuration
+        s.configure('Green.Horizontal.TProgressbar', background='green', troughcolor='lightgray', bordercolor='gray',
+                    lightcolor='green', darkcolor='green', thickness=25)  # Increased thickness
+        s.configure('Default.Horizontal.TProgressbar', background='blue', troughcolor='lightgray', bordercolor='gray',
+                    lightcolor='blue', darkcolor='blue', thickness=25)  # Increased thickness
 
+        # Label and Progress Bar at the very top
+        # Pack these first to ensure they are at the top
+        tk.Label(log_window, text="Processing Progress:").pack(side=tk.TOP, fill="x", padx=10, pady=(15, 5),
+                                                               anchor='w')  # Adjusted pady
+        self.single_progress_var = tk.IntVar(log_window)
+        self.single_progress_bar = ttk.Progressbar(log_window, maximum=100, variable=self.single_progress_var,
+                                                   style='Default.Horizontal.TProgressbar')  # Start with default style
+        self.single_progress_bar.pack(side=tk.TOP, fill="x", padx=10, pady=(5, 15))  # Adjusted pady
+        self.single_progress_bar.pack_forget()  # Initially hide it
+
+        # The scrolled text widget should be packed AFTER the progress bar elements
         log_text_widget = scrolledtext.ScrolledText(log_window, width=log_width // 8, height=25, state='disabled',
                                                     wrap=tk.NONE)
         log_text_widget.pack(padx=10, pady=5, fill=tk.BOTH, expand=True)
@@ -401,15 +418,14 @@ class App(tk.Tk):
         copy_button = tk.Button(log_window, text="Copy Log", command=copy_log_to_clipboard)
         copy_button.pack(pady=5)
 
-        # Corrected: Pass the actual widgets to the ProcessLogInterface constructor
         class ProcessLogInterface:
-            def __init__(self, text_widget, progress_var_instance, parent_log_window):  # Added parent_log_window
+            def __init__(self, text_widget, progress_var_instance, progress_bar_widget, parent_log_window):
                 self.process_log_text = text_widget
                 self.progress_var = progress_var_instance
-                self.parent_log_window = parent_log_window  # Store reference to the Toplevel window
+                self.progress_bar = progress_bar_widget
+                self.parent_log_window = parent_log_window
 
             def write_log(self, msg):
-                # Check if the window still exists before updating
                 if self.parent_log_window.winfo_exists():
                     self.process_log_text.configure(state='normal')
                     self.process_log_text.insert(tk.END, f"{timestamp()}  {msg}\n")
@@ -417,13 +433,17 @@ class App(tk.Tk):
                     self.process_log_text.configure(state='disabled')
                     self.parent_log_window.update_idletasks()
 
-            def set_progress(self, percent):  # Added set_progress method
-                # Check if the window still exists before updating
+            def set_progress(self, percent):
                 if self.parent_log_window.winfo_exists():
                     self.progress_var.set(percent)
                     self.parent_log_window.update_idletasks()
 
-        return ProcessLogInterface(log_text_widget, progress_tk_var, log_window)  # Pass log_window here
+            def set_progress_bar_style(self, style_name):
+                if self.parent_log_window.winfo_exists():
+                    self.progress_bar.config(style=style_name)
+                    self.parent_log_window.update_idletasks()
+
+        return ProcessLogInterface(log_text_widget, self.single_progress_var, self.single_progress_bar, log_window)
 
     def start_processing(self):
         config_for_processing = {
@@ -442,35 +462,66 @@ class App(tk.Tk):
                          self.config_file_name))
 
         def threaded_run():
+            log_win_interface = None  # Initialize to None
             try:
                 log_win_interface = self.show_log_window()
                 log_win_interface.write_log("Starting processing...")
+                # The progress bar is already packed in show_log_window with its parameters.
+                # Just make it visible.
+                log_win_interface.progress_bar.pack()
 
-                reference_encodings = load_reference_faces(
-                    config_for_processing['reference_folder'],
-                    log_callback=log_win_interface.write_log
-                )
+                # --- Phase 1: Reference Loading ---
+                log_win_interface.write_log("[PHASE] Loading Reference Faces...")
+                log_win_interface.set_progress_bar_style('Green.Horizontal.TProgressbar')  # Set green style
+                log_win_interface.set_progress(0)  # Reset to 0
 
+                # Estimate total steps including reference image analysis
+                ref_time, ref_imageslen = estimate_reference_analysis_time(config_for_processing['reference_folder'])
                 est_img, imageslen = estimate_image_analysis_time(config_for_processing['input_folder'])
                 est_vid, framelen = estimate_video_analysis_time(config_for_processing['input_folder'],
                                                                  config_for_processing.get('frame_interval', 30))
-                total_est = est_img + est_vid
-                total_steps = imageslen + framelen
 
+                total_steps = ref_imageslen + imageslen + framelen  # Sum all work units for global progress
+
+                # load_reference_faces now returns the encodings AND the updated global step offset
+                reference_encodings, current_global_step_offset = load_reference_faces(
+                    config_for_processing['reference_folder'],
+                    log_callback=log_win_interface.write_log,
+                    progress_callback=log_win_interface.set_progress,  # Use the single progress callback
+                    current_global_step_offset=0,  # Start global progress from 0 for this phase
+                    total_global_steps=total_steps  # Total steps for the entire process
+                )
+
+                if not reference_encodings:
+                    log_win_interface.write_log("[ERROR] No valid reference faces loaded. Processing cannot continue.")
+                    messagebox.showerror("Processing Error",
+                                         "No valid reference faces loaded. Please check your reference folder.")
+                    return
+
+                log_win_interface.write_log("[PHASE] Reference Faces Loaded. Estimating total work...")
+
+                # --- Phase 2: Estimation & Confirmation ---
+                # The estimation prompt should reflect only the upcoming work
                 proceed = messagebox.askyesno("Confirm",
-                                              f"Estimated time for {imageslen} images and {framelen} video frames\nis {format_seconds(total_est)}. Continue?")
+                                              f"Estimated time for {imageslen} images and {framelen} video frames\nis {format_seconds(est_img + est_vid)}. Continue?")
 
                 if not proceed:
                     log_win_interface.write_log("Processing cancelled by user.")
                     return
 
-                # Corrected: Pass separate callbacks for messages and progress
+                # Reset progress bar for the main phase and set default style
+                # The progress bar already reflects the completion of the reference phase.
+                # Now, it will continue from where it left off, but with a new color.
+                log_win_interface.set_progress_bar_style('Default.Horizontal.TProgressbar')
+
+                # --- Phase 3: Main Processing ---
                 main_with_progress(
                     config_for_processing,
                     message_callback=log_win_interface.write_log,
-                    progress_callback=log_win_interface.set_progress,
-                    total_steps=total_steps,
-                    reference_encodings=reference_encodings
+                    progress_callback=log_win_interface.set_progress,  # Use the single progress callback
+                    total_steps=total_steps,  # Pass total steps for the entire process
+                    reference_encodings=reference_encodings,
+                    current_global_step_offset=current_global_step_offset  # Pass the offset from reference phase
                 )
                 log_win_interface.write_log("Processing complete.")
                 messagebox.showinfo("Processing Complete", "All tasks finished successfully!")
@@ -479,7 +530,9 @@ class App(tk.Tk):
                 app_logger.exception("Error during processing:")
                 messagebox.showerror("Processing Error", f"Processing failed: {e}\n\nCheck app_debug.log for details.")
             finally:
-                pass
+                # Ensure progress bar is hidden on completion or error
+                if log_win_interface and log_win_interface.progress_bar.winfo_exists():
+                    log_win_interface.progress_bar.pack_forget()
 
         threading.Thread(target=threaded_run).start()
 

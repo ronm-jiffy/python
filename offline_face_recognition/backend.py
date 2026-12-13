@@ -12,6 +12,7 @@ from sklearn.metrics.pairwise import cosine_distances
 
 MAX_DIMENSION = 2000  # pixels;  maximum image size - to improve speed
 PER_FRAME_ESTIMATION = 2.5  # seconds; process estimation per image (max dimension 2000)
+PER_REF_IMAGE_ESTIMATION = 0.5  # seconds; process estimation per reference image
 MATCH_THR_DEFAULT = 0.35
 MAYBE_THR_DEFAULT = 0.5
 
@@ -49,7 +50,9 @@ def score_diversity_from_top(scored_faces, top_n, diversity_threshold):
     return [face for face in sorted_by_div if face['diversity'] > diversity_threshold]
 
 
-def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
+# Modified load_reference_faces to handle its own 0-100% progress relative to its phase
+def load_reference_faces(reference_folder: str, log_callback=None, progress_callback: Callable = None,
+                         current_global_step_offset=0, total_global_steps=1, top_n=5):
     # Thresholds
     MIN_FACE_SIZE = 10000
     MIN_SHARPNESS_SCORE = 50
@@ -61,18 +64,31 @@ def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
     face_sizes = []  # face size reserved for normalized score
     image_paths = [p for p in Path(reference_folder).rglob("*") if p.suffix.lower() in image_extensions]
 
+    total_ref_images_in_folder = len(image_paths)
+    current_ref_step_local = 0
+
     if not image_paths:
         if log_callback:
             log_callback(f"[ERR] No reference images found in {reference_folder}")
-        return []
+        # Ensure global progress is updated for this phase even if no images
+        if progress_callback:
+            progress_callback(
+                int(((current_global_step_offset + total_ref_images_in_folder) / total_global_steps) * 100))
+        return [], current_global_step_offset + total_ref_images_in_folder  # Return empty list and updated offset
 
     if log_callback:
-        log_callback(f"[INFO] Analyzing {len(image_paths)} reference image(s)...")
+        log_callback(f"[INFO] Analyzing {total_ref_images_in_folder} reference image(s)...")
 
-    for image_file in image_paths:
+    for i, image_file in enumerate(image_paths):
         image_name = image_file.name
         image = face_recognition.load_image_file(image_file)
         boxes = face_recognition.face_locations(image)
+
+        # Increment local step and update global progress
+        current_ref_step_local += 1
+        if progress_callback:
+            global_percent = int(((current_global_step_offset + current_ref_step_local) / total_global_steps) * 100)
+            progress_callback(global_percent)
 
         if len(boxes) != 1:
             if log_callback:
@@ -121,7 +137,7 @@ def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
     if not face_info:
         if log_callback:
             log_callback("[ERROR] No valid reference faces found — processing cannot continue")
-        return []
+        return [], current_global_step_offset + total_ref_images_in_folder  # Return empty list and updated offset
 
     # Normalize face sizes and compute final scores
     max_face_size = max(face_sizes) or 1.0
@@ -145,11 +161,23 @@ def load_reference_faces(reference_folder: str, log_callback=None, top_n=5):
                 face['diversity'] = 0
             log_callback(
                 f" - {face['image_file'].name}  (score={face['score']:.2f},  diversity={face['diversity']:.3f})")
-        skipped = len(image_paths) - len(top_faces)
+        skipped = total_ref_images_in_folder - len(top_faces)
         log_callback(f"[INFO] {skipped} reference image(s) skipped due to quality and diversity checks.")
 
-    # Return only encodings
-    return [face['encoding'] for face in top_faces]
+    # Ensure global progress is 100% for this phase at the end
+    if progress_callback:
+        progress_callback(int(((current_global_step_offset + total_ref_images_in_folder) / total_global_steps) * 100))
+
+    # Return the new global step offset for the next phase
+    return [face['encoding'] for face in top_faces], current_global_step_offset + total_ref_images_in_folder
+
+
+def estimate_reference_analysis_time(reference_folder: str):
+    image_files = [p for p in Path(reference_folder).rglob("*") if p.suffix.lower() in image_extensions]
+    estimated_per_ref_image = PER_REF_IMAGE_ESTIMATION
+    ref_images_estimate = float(len(image_files)) * estimated_per_ref_image
+    print(f"[INFO] Found {len(image_files)} reference images to analyze, ~{ref_images_estimate}")
+    return ref_images_estimate, len(image_files)
 
 
 def estimate_image_analysis_time(source_folder: str):
@@ -204,7 +232,7 @@ def resize_image(image_large, max_dim=MAX_DIMENSION):
 
 # Modified process_images to accept message_callback and progress_callback separately
 def process_images(config, reference_encodings, message_callback: Callable = None, progress_callback: Callable = None,
-                   current_step=0, total_steps=1):
+                   current_global_step_offset=0, total_global_steps=1):
     source = Path(config['input_folder'])
     match_folder = Path(config['match_folder'])
     maybe_folder = Path(config['maybe_folder'])
@@ -215,11 +243,17 @@ def process_images(config, reference_encodings, message_callback: Callable = Non
     match_threshold = float(config.get('match_threshold', MATCH_THR_DEFAULT))
     maybe_threshold = float(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
 
+    total_images_in_folder = len(image_files)
+    current_image_step_local = 0
+
     if not source.exists():  # Changed from input_folder to source
         if message_callback: message_callback(f"[ERR] Input folder not found: {source}")
-        return current_step
+        # Ensure global progress is updated for this phase even if no images
+        if progress_callback:
+            progress_callback(int(((current_global_step_offset + total_images_in_folder) / total_global_steps) * 100))
+        return current_global_step_offset + total_images_in_folder
 
-    if message_callback: message_callback(f"[INFO] Processing {len(image_files)} images...")
+    if message_callback: message_callback(f"[INFO] Processing {total_images_in_folder} images...")
 
     for i, image_file in enumerate(image_files):
         try:
@@ -263,16 +297,17 @@ def process_images(config, reference_encodings, message_callback: Callable = Non
         except Exception as e:
             if message_callback: message_callback(f"[ERROR] Failed to process image {image_file.name}: {e}")
 
-        current_step += 1
+        current_image_step_local += 1
         if progress_callback:
-            progress_callback(int((current_step / total_steps) * 100))
+            global_percent = int(((current_global_step_offset + current_image_step_local) / total_global_steps) * 100)
+            progress_callback(global_percent)
 
-    return current_step
+    return current_global_step_offset + total_images_in_folder
 
 
 # Modified process_videos to accept message_callback and progress_callback separately
 def process_videos(config, reference_encodings, message_callback: Callable = None, progress_callback: Callable = None,
-                   current_step=0, total_steps=1):
+                   current_global_step_offset=0, total_global_steps=1):
     source_folder = Path(config['input_folder'])
     video_match_folder = Path(config['video_match_folder'])
     video_match_folder.mkdir(parents=True, exist_ok=True)
@@ -281,11 +316,28 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
 
     if not source_folder.exists():
         if message_callback: message_callback(f"[ERR] Input folder not found: {source_folder}")
-        return current_step
+        # Ensure global progress is updated for this phase even if no videos
+        return current_global_step_offset
 
     video_files = [p for p in source_folder.rglob("*") if p.suffix.lower() in video_extensions]
 
     if message_callback: message_callback(f"[INFO] Processing {len(video_files)} videos...")
+
+    # Calculate total frames for all videos in this phase for accurate local progress
+    total_frames_for_all_videos_in_phase = 0
+    for video_file in video_files:
+        try:
+            cap = cv2.VideoCapture(str(video_file))
+            if not cap.isOpened():
+                continue
+            frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            cap.release()
+            total_frames_for_all_videos_in_phase += (frame_count // frame_interval) + (
+                1 if frame_count % frame_interval != 0 else 0)
+        except Exception:
+            pass  # Ignore errors during estimation, actual errors handled below
+
+    current_frames_processed_local = 0
 
     for video_file in video_files:
         try:
@@ -294,6 +346,14 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
             cap = cv2.VideoCapture(str(video_file))
             if not cap.isOpened():
                 if message_callback: message_callback(f"[WARNING] Could not open video: {video_file.name}")
+                # Increment global step for this video's estimated frames even if skipped
+                estimated_frames_for_this_video = (int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) // frame_interval) + (
+                    1 if int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) % frame_interval != 0 else 0) if cap.isOpened() else 0
+                current_frames_processed_local += estimated_frames_for_this_video
+                if progress_callback:
+                    global_percent = int(
+                        ((current_global_step_offset + current_frames_processed_local) / total_global_steps) * 100)
+                    progress_callback(global_percent)
                 continue
 
             frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
@@ -301,11 +361,10 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
             found_match_in_video = False
 
             # Calculate the number of frames that would be processed for this video
-            # This is used for accurate progress bar updates even if we break early
             frames_to_process_in_this_video = (frame_count // frame_interval) + (
                 1 if frame_count % frame_interval != 0 else 0)
 
-            processed_frames_in_current_video = 0  # Track frames processed in this specific video
+            processed_frames_in_current_video_local_to_video = 0  # Track frames processed in this specific video
 
             for frame_num in range(0, frame_count, frame_interval):
                 cap.set(cv2.CAP_PROP_POS_FRAMES, frame_num)
@@ -324,18 +383,23 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
                         found_match_in_video = True
                         break  # Found a match in this frame, no need to check other faces in frame
 
-                processed_frames_in_current_video += 1  # Increment for each frame actually analyzed
-                current_step += 1  # Increment for each frame analyzed globally
+                processed_frames_in_current_video_local_to_video += 1  # Increment for each frame actually analyzed
+                current_frames_processed_local += 1  # Increment for each frame analyzed globally
+
                 if progress_callback:
-                    progress_callback(int((current_step / total_steps) * 100))
+                    global_percent = int(
+                        ((current_global_step_offset + current_frames_processed_local) / total_global_steps) * 100)
+                    progress_callback(global_percent)
 
                 if found_match_in_video:
                     # If a match is found, add the remaining *estimated* frames for this video
-                    # to current_step to ensure the progress bar accounts for the 'skipped' work.
-                    remaining_frames_in_video_estimate = frames_to_process_in_this_video - processed_frames_in_current_video
-                    current_step += remaining_frames_in_video_estimate
+                    # to current_frames_processed_local to ensure the progress bar accounts for the 'skipped' work.
+                    remaining_frames_in_video_estimate = frames_to_process_in_this_video - processed_frames_in_current_video_local_to_video
+                    current_frames_processed_local += remaining_frames_in_video_estimate
                     if progress_callback:
-                        progress_callback(int((current_step / total_steps) * 100))
+                        global_percent = int(
+                            ((current_global_step_offset + current_frames_processed_local) / total_global_steps) * 100)
+                        progress_callback(global_percent)
                     break  # Found a match in this video, no need to check further frames
 
             cap.release()
@@ -354,26 +418,55 @@ def process_videos(config, reference_encodings, message_callback: Callable = Non
 
         except Exception as e:
             if message_callback: message_callback(f"[ERROR] Failed to process video {video_file.name}: {e}")
+            # Even on error, try to advance progress for this video's estimated frames
+            # This is a best effort to keep progress bar moving.
+            try:
+                cap = cv2.VideoCapture(str(video_file))
+                if cap.isOpened():
+                    estimated_frames_for_this_video = (int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) // frame_interval) + (
+                        1 if int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) % frame_interval != 0 else 0)
+                    current_frames_processed_local += estimated_frames_for_this_video - processed_frames_in_current_video_local_to_video  # Add remaining
+                    if progress_callback:
+                        global_percent = int(
+                            ((current_global_step_offset + current_frames_processed_local) / total_global_steps) * 100)
+                        progress_callback(global_percent)
+                cap.release()
+            except Exception:
+                pass  # Ignore errors during error handling progress update
 
-    return current_step
+    return current_global_step_offset + total_frames_for_all_videos_in_phase
 
 
 def main_with_progress(config: dict, message_callback: Callable = None, progress_callback: Callable = None,
-                       total_steps: int = 1, reference_encodings=None):
+                       total_steps: int = 1, reference_encodings=None, current_global_step_offset=0):
     if not message_callback:
         message_callback = print  # Fallback to print if no callback provided
     if not progress_callback:
         progress_callback = lambda p: print(f"Progress: {p}%")  # Fallback for progress
 
-    current_step = 0
+    # current_global_step is now passed in from the frontend after reference loading
 
+    # Phase 2: Process Images
     message_callback("[INFO] Starting image processing...")
-    current_step = process_images(config, reference_encodings, message_callback, progress_callback, current_step,
-                                  total_steps)
+    current_global_step_offset = process_images(
+        config,
+        reference_encodings,
+        message_callback=message_callback,
+        progress_callback=progress_callback,
+        current_global_step_offset=current_global_step_offset,
+        total_global_steps=total_steps
+    )
 
+    # Phase 3: Process Videos
     message_callback("[INFO] Starting video processing...")
-    current_step = process_videos(config, reference_encodings, message_callback, progress_callback, current_step,
-                                  total_steps)
+    current_global_step_offset = process_videos(
+        config,
+        reference_encodings,
+        message_callback=message_callback,
+        progress_callback=progress_callback,
+        current_global_step_offset=current_global_step_offset,
+        total_global_steps=total_steps
+    )
 
     message_callback("[INFO] All processing complete.")
 
@@ -381,23 +474,36 @@ def main_with_progress(config: dict, message_callback: Callable = None, progress
 # Retained main function as per user's provided code for command-line execution
 def main():
     config_file = sys.argv[1] if len(sys.argv) > 1 else "config.yaml"
-    config = load_config(config_file)
-    reference_encodings = load_reference_faces(config['reference_folder'], log_callback=print, top_n=5)
+    config_path = load_config(config_file)  # This returns a path string
 
-    image_time, imageslen = estimate_image_analysis_time(config['input_folder'])
-    video_time, frameslen = estimate_video_analysis_time(config['input_folder'], int(config.get('frame_interval', 30)))
-    total_est = image_time + video_time
+    # Load the config dictionary from the path
+    with open(config_path, "r", encoding="utf-8") as f:
+        config_data = yaml.safe_load(f)
+
+    # Call load_reference_faces with dummy global steps for CLI context
+    reference_encodings, _ = load_reference_faces(config_data['reference_folder'], log_callback=print, top_n=5,
+                                                  current_global_step_offset=0, total_global_steps=1)
+
+    ref_time, ref_imageslen = estimate_reference_analysis_time(config_data['reference_folder'])  # Added ref estimation
+    image_time, imageslen = estimate_image_analysis_time(config_data['input_folder'])
+    video_time, frameslen = estimate_video_analysis_time(config_data['input_folder'],
+                                                         int(config_data.get('frame_interval', 30)))
+    total_est = ref_time + image_time + video_time  # Sum all estimations
 
     print(f"\n[SUMMARY] Estimated time:")
-    print(f" - Images: ~{int(image_time)} seconds")
-    print(f" - Videos: ~{int(video_time)} seconds")
+    print(f" - Reference Faces: ~{int(ref_time)} seconds ({ref_imageslen} images)")  # Added ref info
+    print(f" - Images: ~{int(image_time)} seconds ({imageslen} images)")
+    print(f" - Videos: ~{int(video_time)} seconds ({frameslen} frames)")
     print(f" - TOTAL: ~{int(total_est)} seconds\n")
 
     confirm_or_abort(total_est)
 
     # These calls are for the command-line version, not used by GUI's main_with_progress
-    process_images(config, reference_encodings)
-    process_videos(config, reference_encodings)
+    # Note: These will not report progress to the console in a global way, as main_with_progress does.
+    # If global progress is needed for CLI, this part would need a refactor.
+    # We need to pass the config_data dictionary, not the path string
+    process_images(config_data, reference_encodings)
+    process_videos(config_data, reference_encodings)
 
 
 if __name__ == '__main__':
