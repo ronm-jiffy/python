@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -80,12 +81,21 @@ def build(cfg: Config, output: Path = OUTPUT) -> Path:
     if not password:
         raise SystemExit("Set PHONE_PAGE_PASSWORD (or ADMIN_PASSWORD) in .env first.")
     songs = collect(cfg)
-    salt, iv = _salt(cfg), os.urandom(12)
+    plain = json.dumps(songs, ensure_ascii=False).encode("utf-8")
+    salt = _salt(cfg)
     key = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS, dklen=32)
-    ct = AESGCM(key).encrypt(iv, json.dumps(songs, ensure_ascii=False).encode("utf-8"), None)
+    # Fingerprint of (password, song list, page template): unchanged -> keep the file as is,
+    # so update_phone_page.bat doesn't push a new commit when nothing changed.
+    template = TEMPLATE.read_text(encoding="utf-8")
+    fp = hmac.new(key, plain + template.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+    if output.is_file() and f'"fp": "{fp}"' in output.read_text(encoding="utf-8"):
+        log.info("Phone page unchanged (%d songs)", len(songs))
+        return output
+    iv = os.urandom(12)
+    ct = AESGCM(key).encrypt(iv, plain, None)
     b = lambda x: base64.b64encode(x).decode()  # noqa: E731
-    box = {"salt": b(salt), "iter": ITERATIONS, "iv": b(iv), "ct": b(ct), "updated": date.today().isoformat()}
-    html = TEMPLATE.read_text(encoding="utf-8").replace("__BOX__", json.dumps(box))
+    box = {"salt": b(salt), "iter": ITERATIONS, "iv": b(iv), "ct": b(ct), "fp": fp, "updated": date.today().isoformat()}
+    html = template.replace("__BOX__", json.dumps(box))
     output.write_text(html, encoding="utf-8", newline="\n")
     log.info("Phone page: %d songs -> %s", len(songs), output)
     return output
