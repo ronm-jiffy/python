@@ -6,6 +6,7 @@
     python -m app dump-feed    # save raw feed JSON to /data/feed_page0.json (for debugging API changes)
     python -m app baseline     # mark all existing songs as synced -> only future songs get downloaded
     python -m app backfill     # add info json / live lyrics / Drive links to songs downloaded earlier
+    python -m app phone-page   # rebuild web/songs.html (password-locked list of all songs + share buttons)
     python -m app import [--dry-run] [folder]   # tag + upload mp3s you downloaded from Suno before (default data/import)
     python -m app serve        # web player + admin page for share links (port WEB_PORT)
     python -m app auth-drive [--manual]   # one-time Google Drive authorisation
@@ -68,6 +69,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("dump-feed")
     sub.add_parser("baseline")
     sub.add_parser("backfill")
+    sub.add_parser("phone-page", help="rebuild web/songs.html, the password-locked 'My songs' page")
     im = sub.add_parser("import", help="import mp3s you already downloaded from Suno (default folder: data/import)")
     im.add_argument("folder", nargs="?", help="folder with the mp3 files (default: <DATA_DIR>/import)")
     im.add_argument("--dry-run", action="store_true", help="only show how files match, change nothing")
@@ -108,6 +110,12 @@ def main(argv: list[str] | None = None) -> int:
             s.backfill()
         finally:
             s.close()
+        return 0
+
+    if cmd == "phone-page":
+        from .phone_page import build
+
+        print(f"Wrote {build(cfg)}")
         return 0
 
     if cmd == "import":

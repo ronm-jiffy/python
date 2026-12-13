@@ -42,6 +42,8 @@ jobs:
           mkdir -p _site
           cp suno_sync/web/static-player.html _site/index.html
           cp suno_sync/web/player.css suno_sync/web/player.js suno_sync/web/privacy.html _site/
+          # Private, password-encrypted "My songs" page (built by update_phone_page.bat)
+          if [ -f suno_sync/web/songs.html ]; then cp suno_sync/web/songs.html _site/songs.html; fi
           python3 - <<'EOF'
           import json, os
           cfg = {"apiKey": os.environ.get("API_KEY", ""),
