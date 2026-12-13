@@ -1,7 +1,9 @@
 @echo off
 rem Rebuild the private "My songs" page from the synced songs and publish it to GitHub Pages.
 rem Needs: git with push access to this repository (SSH key), and PHONE_PAGE_PASSWORD or ADMIN_PASSWORD in .env.
+rem "update_phone_page.bat nopause" skips the final pause (used by sync_songs.bat).
 setlocal
+set NOPAUSE=%~1
 cd /d "%~dp0"
 
 if not exist ".venv\Scripts\python.exe" (
@@ -29,10 +31,10 @@ echo Done. GitHub updates the page in about a minute:
 echo   https://ronm-jiffy.github.io/python/songs.html
 
 :done
-pause
+if /i not "%NOPAUSE%"=="nopause" pause
 exit /b 0
 
 :fail
 echo Something failed - see the messages above.
-pause
+if /i not "%NOPAUSE%"=="nopause" pause
 exit /b 1

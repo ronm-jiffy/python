@@ -15,9 +15,10 @@ Full setup guide: [SETUP.md](SETUP.md).
 - **This PC:** double-click **`restart_server.bat`**. Also use it after editing `.env` (e.g. a new password).
 - **Home server (Docker):** `docker compose up -d` (after editing `.env`; `docker compose restart` does not reload it).
 
-## Update the phone page
+## Get new songs + update the phone page
 
-Double-click **`update_phone_page.bat`** after new songs sync. It rebuilds the page and pushes it; GitHub publishes it in about a minute.
+Double-click **`sync_songs.bat`**: it downloads newly unlocked songs, uploads them to Drive, and updates the phone page (GitHub publishes it in about a minute).
+Only the phone page: **`update_phone_page.bat`**.
 
 ## Songs on the phone (Spotify)
 
@@ -34,4 +35,4 @@ Folder names are set in `.env` (`GDRIVE_FOLDER_NAME`, `GDRIVE_EXTRAS_FOLDER`); a
 
 ## Add songs
 
-Unlock a song on suno.com (Download → Unlock & Download); the home server syncs it within an hour (on this PC run `.venv\Scripts\python.exe local_run.py sync`). Songs downloaded earlier: put the MP3s (file name = song title) in `data\import` and run `.venv\Scripts\python.exe local_run.py import`.
+Unlock a song on suno.com (Download → Unlock & Download), then run `sync_songs.bat` (the home server also syncs it within an hour). Songs downloaded earlier: put the MP3s (file name = song title) in `data\import` and run `.venv\Scripts\python.exe local_run.py import`.
