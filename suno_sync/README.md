@@ -19,6 +19,11 @@ Full setup guide: [SETUP.md](SETUP.md).
 
 Double-click **`update_phone_page.bat`** after new songs sync. It rebuilds the page and pushes it; GitHub publishes it in about a minute.
 
+## Songs on the phone (Spotify)
+
+Drive: `Suno Songs` has only the MP3s (cover and date inside each file); covers, lyrics and info are in `Suno Songs - files`.
+On Android, sync `Suno Songs` to `Music/Suno` with **Autosync for Google Drive** (download only), then in Spotify: Settings → Local files → *Show audio files from this device*.
+
 ## Add songs
 
 Unlock a song on suno.com (Download → Unlock & Download); the home server syncs it within an hour (on this PC run `.venv\Scripts\python.exe local_run.py sync`). Songs downloaded earlier: put the MP3s (file name = song title) in `data\import` and run `.venv\Scripts\python.exe local_run.py import`.

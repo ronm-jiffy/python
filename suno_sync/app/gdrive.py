@@ -106,6 +106,38 @@ class Drive:
         self._folder_cache[key] = fid
         return fid
 
+    def parent_of(self, file_id: str) -> str:
+        parents = self.svc.files().get(fileId=file_id, fields="parents").execute().get("parents") or ["root"]
+        return parents[0]
+
+    def move(self, file_id: str, new_parent: str) -> bool:
+        """Move a file into new_parent (keeps its id, so share links stay valid). True if it moved."""
+        cur = self.svc.files().get(fileId=file_id, fields="parents").execute().get("parents", [])
+        if cur == [new_parent]:
+            return False
+        self.svc.files().update(
+            fileId=file_id, addParents=new_parent, removeParents=",".join(p for p in cur if p != new_parent), fields="id"
+        ).execute()
+        return True
+
+    def find_any(self, name: str) -> list[str]:
+        """Ids of non-trashed files with this name that the app can see (it only sees its own files)."""
+        q = f"name = '{_q(name)}' and trashed = false and mimeType != '{FOLDER_MIME}'"
+        res = self.svc.files().list(q=q, fields="files(id)", pageSize=10, spaces="drive").execute()
+        return [f["id"] for f in res.get("files", [])]
+
+    def subfolders(self, parent: str) -> list[dict]:
+        q = f"'{parent}' in parents and mimeType = '{FOLDER_MIME}' and trashed = false"
+        return self.svc.files().list(q=q, fields="files(id,name)", pageSize=200, spaces="drive").execute().get("files", [])
+
+    def is_empty(self, folder_id: str) -> bool:
+        res = self.svc.files().list(q=f"'{folder_id}' in parents and trashed = false", fields="files(id)",
+                                    pageSize=1, spaces="drive").execute()
+        return not res.get("files")
+
+    def trash(self, file_id: str) -> None:
+        self.svc.files().update(fileId=file_id, body={"trashed": True}, fields="id").execute()
+
     def find_file(self, name: str, parent: str) -> str | None:
         q = f"name = '{_q(name)}' and '{parent}' in parents and trashed = false"
         res = self.svc.files().list(q=q, fields="files(id)", pageSize=1, spaces="drive").execute()

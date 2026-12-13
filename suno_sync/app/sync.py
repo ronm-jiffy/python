@@ -221,9 +221,7 @@ class Syncer:
         """Upload mp3/cover/lyrics/info json; optionally make them link-shareable."""
         cfg = self.cfg
         assert self.drive
-        parent = self.drive.root_id
-        for part in Path(sub).parts if sub else ():
-            parent = self.drive.ensure_folder(part, parent)
+        music_parent, extra_parent = self._drive_parents(sub)
         files = info["files"]
         date_str = (info.get("created_at") or "")[:10]
         desc = f"{info['title']} - {info['artist']} - {date_str}\nStyle: {info.get('tags', '')}"
@@ -231,19 +229,19 @@ class Syncer:
             desc += f"\nhttps://suno.com/song/{info['suno_id']}"
 
         drive = info.setdefault("drive", {})
-        drive["mp3"] = self.drive.upload(out_dir / files["mp3"], parent, "audio/mpeg", desc)
+        drive["mp3"] = self.drive.upload(out_dir / files["mp3"], music_parent, "audio/mpeg", desc)
         cover = files.get("cover")
         if cover and (out_dir / cover).is_file() and (cfg.upload_image_file or cfg.gdrive_link_sharing):
-            drive["cover"] = self.drive.upload(out_dir / cover, parent, "image/jpeg")
+            drive["cover"] = self.drive.upload(out_dir / cover, extra_parent, "image/jpeg")
         if cfg.upload_lyrics_file:
             for key in ("lyrics", "lrc"):
                 if files.get(key) and (out_dir / files[key]).is_file():
-                    self.drive.upload(out_dir / files[key], parent, "text/plain")
+                    drive[key] = self.drive.upload(out_dir / files[key], extra_parent, "text/plain")
 
         # Info json last, so it contains the Drive ids the static player needs.
         info_path = out_dir / f"{base}.json"
         songinfo.write(info_path, info)
-        drive["info"] = self.drive.upload(info_path, parent, "application/json")
+        drive["info"] = self.drive.upload(info_path, extra_parent, "application/json")
         if cfg.gdrive_link_sharing:
             for key in ("mp3", "cover", "info"):
                 if drive.get(key):
@@ -308,6 +306,52 @@ class Syncer:
                 log.exception("Failed to import %s", f.name)
         log.info("Import finished: %d imported%s", done, " (dry run - nothing written)" if dry_run else "")
         return done
+
+    def _drive_parents(self, sub: str) -> tuple[str, str]:
+        """(folder for the mp3, folder for cover/lyrics/info) on Drive."""
+        assert self.drive
+        root = self.drive.root_id
+        if self.cfg.gdrive_layout == "music":
+            if not getattr(self, "_extras_id", None):  # sibling of the music folder, not inside it
+                self._extras_id = self.drive.ensure_folder(self.cfg.gdrive_extras_folder, self.drive.parent_of(root))
+            return root, self._extras_id
+        parent = root
+        for part in Path(sub).parts if sub else ():
+            parent = self.drive.ensure_folder(part, parent)
+        return parent, parent
+
+    def reorganize_drive(self) -> int:
+        """Move already-uploaded songs into the current GDRIVE_LAYOUT (ids and share links stay the same)."""
+        assert self.drive
+        root = self.cfg.local_dir
+        moved = 0
+        for info_path in sorted(root.rglob("*.json")):
+            info = songinfo.read(info_path)
+            if not info or not info.get("drive", {}).get("mp3"):
+                continue
+            sub = info_path.parent.relative_to(root).as_posix()
+            music_parent, extra_parent = self._drive_parents("" if sub == "." else sub)
+            drive, files = info["drive"], info.get("files", {})
+            for key in ("lyrics", "lrc"):  # older uploads didn't record these ids
+                if not drive.get(key) and files.get(key):
+                    ids = self.drive.find_any(files[key])
+                    if len(ids) == 1:
+                        drive[key] = ids[0]
+            for key, fid in drive.items():
+                if fid and self.drive.move(fid, music_parent if key == "mp3" else extra_parent):
+                    moved += 1
+            songinfo.write(info_path, info)
+            log.info("Arranged '%s' (%s layout)", info.get("title"), self.cfg.gdrive_layout)
+        if self.cfg.gdrive_layout == "music":  # remove the old, now empty, sub-folders of the music folder
+            for f in self.drive.subfolders(self.drive.root_id):
+                for g in self.drive.subfolders(f["id"]):
+                    if self.drive.is_empty(g["id"]):
+                        self.drive.trash(g["id"])
+                if self.drive.is_empty(f["id"]):
+                    self.drive.trash(f["id"])
+                    log.info("Removed empty Drive folder '%s' (in Drive's trash)", f["name"])
+        log.info("Drive reorganised: %d files moved", moved)
+        return moved
 
     def backfill(self) -> int:
         """Upgrade already-downloaded songs: info json, timed lyrics, Drive publish."""
