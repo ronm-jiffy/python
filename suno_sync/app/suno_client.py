@@ -43,6 +43,7 @@ class Clip:
     handle: str
     model_name: str
     is_trashed: bool
+    download_unlocked: bool
     raw: dict[str, Any]
 
     @classmethod
@@ -63,6 +64,9 @@ class Clip:
             handle=d.get("handle") or "",
             model_name=d.get("major_model_version") or d.get("model_name") or "",
             is_trashed=bool(d.get("is_trashed")),
+            # Suno now limits downloads per account; songs must be unlocked (Download button) first.
+            # Missing field = older API / plan without limits -> treat as unlocked.
+            download_unlocked=bool(d.get("is_download_unlocked", True)),
             raw=d,
         )
 
@@ -82,6 +86,7 @@ class Clip:
 
     @property
     def mp3_url(self) -> str:
+        """Legacy direct CDN URL. Suno now returns audio_url=.../api/forbidden; use SunoClient.download_url()."""
         if self.audio_url.endswith(".mp3"):
             return self.audio_url
         return f"https://cdn1.suno.ai/{self.id}.mp3"
@@ -250,6 +255,33 @@ class SunoClient:
             log.info("  no aligned lyrics for %s: %s", clip_id, e)
             return None
         return data if isinstance(data, dict) else None
+
+    def download_url(self, clip: Clip) -> str:
+        """Signed MP3 URL from Suno's official download endpoint (same call as the Download button).
+
+        Only valid for songs that are already download-unlocked; never call it for locked
+        songs, because unlocking spends one of the account's limited downloads.
+        """
+        if not clip.download_unlocked:
+            raise RuntimeError(f"'{clip.title}' is not download-unlocked in Suno")
+        if clip.audio_url.endswith(".mp3"):  # old API shape still exposing a direct mp3
+            return clip.audio_url
+        url = self.cfg.suno_download_url.format(id=clip.id)
+        for attempt in range(6):
+            r = self.http.get(url, headers=self._api_headers(), timeout=60)
+            if r.status_code == 401 and attempt == 0:
+                self._jwt = None
+                continue
+            if r.status_code in (202, 429, 500, 502, 503, 504):
+                time.sleep(5 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            data = r.json()
+            if data.get("download_url") and data.get("status", "ready") == "ready":
+                return data["download_url"]
+            log.info("  download for %s not ready yet (%s), waiting", clip.id, data.get("status"))
+            time.sleep(5 * (attempt + 1))
+        raise RuntimeError(f"Suno did not return a download URL for {clip.id}")
 
     def download(self, url: str, timeout: int = 180) -> bytes:
         """Download from Suno CDN (no auth needed, but send browser-like headers)."""

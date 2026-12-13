@@ -16,6 +16,8 @@ For each song it writes:
 
 Already-synced songs are recorded in `data/state.sqlite3`, so each song is downloaded only once.
 
+**Download limit:** Suno now limits downloads per account (Free plan: a few lifetime downloads that never reset; Pro/Premier: a monthly allowance). A song must be *unlocked* first with **Download → Unlock & Download** on suno.com. The app syncs only songs that are already unlocked, using the same download request as the website, so it never spends a download. Locked songs are skipped (counted in the log as "skipped"), and are synced on the next run after you unlock them.
+
 > ⚠️ Suno has no official API. This tool calls the same private endpoints the suno.com website uses, so it can break when Suno changes them. Use it only with your own account and in a gentle way (it polls once an hour by default). Check Suno's Terms of Service for your plan.
 
 ---
@@ -102,7 +104,7 @@ docker compose run --rm suno-sync sync
 |---|---|
 | `run` (default) | loop forever, one sync every `INTERVAL_MINUTES` |
 | `sync` | one pass, then exit (exit code 1 if any song failed) |
-| `check` | test Suno login, list newest 20 clips |
+| `check` | test Suno login, list newest 20 clips (FINAL/PREVIEW, unlocked/LOCKED) |
 | `dump-feed` | save raw API response to `data/feed_page0.json`, useful if Suno changes its API |
 | `baseline` | mark all current songs as synced without downloading |
 | `auth-drive [--manual]` | Google Drive authorisation |
@@ -192,6 +194,7 @@ Note that the Drive folder itself doesn't need to be shared. Each song's files a
 
 | Symptom | Fix |
 |---|---|
+| Log says "N skipped (download locked in Suno)" | Those songs aren't unlocked for download. Unlock the ones you want on suno.com (Download → Unlock & Download); the next run syncs them. |
 | `SunoAuthError: no active session` / 401 | The cookie expired or is missing `__client`. Copy a fresh cookie (step 1). |
 | `check` works but returns 0 clips / odd shape | Run `dump-feed`, look at the JSON, and adjust `SUNO_FEED_PATH` (e.g. `/api/feed/?page={page}`). |
 | `invalid_grant` from Google | The token expired (the app is still in "Testing" mode) or was revoked. Publish the app and run `auth-drive` again. |

@@ -60,8 +60,10 @@ def normalize_aligned(data: dict[str, Any] | None) -> list[dict[str, Any]]:
             if i > 0:
                 flush()
             if part:
-                # keep separators: Suno words usually carry their own trailing space
-                cur["words"].append({"t": round(t, 3), "e": round(e, 3), "w": part if part.endswith(" ") else part + " "})
+                # Keep Suno's own separators: a token ends with a space only at the end of a word.
+                # Hebrew/vowelled lyrics are timed per syllable ("חֲ", "נוּ", "כָּ", "ה "), so adding
+                # a space to every token would split words apart.
+                cur["words"].append({"t": round(t, 3), "e": round(e, 3), "w": part})
     flush()
     return lines
 

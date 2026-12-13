@@ -41,7 +41,8 @@ def cmd_check(cfg: Config) -> int:
     for d in items[:20]:
         clip = Clip.from_api(d)
         flag = "FINAL  " if clip.is_final else "PREVIEW"
-        print(f"  [{flag}] {clip.created_at[:16]}  {clip.title[:50]:<50}  status={clip.status}  id={clip.id}")
+        lock = "unlocked" if clip.download_unlocked else "LOCKED  "
+        print(f"  [{flag}] [{lock}] {clip.created_at[:16]}  {clip.title[:50]:<50}  status={clip.status}  id={clip.id}")
     return 0
 
 

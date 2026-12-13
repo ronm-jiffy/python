@@ -61,6 +61,7 @@ class Syncer:
             from .gdrive import Drive  # imported lazily so local-only mode needs no Google setup
 
             self.drive = Drive(cfg)
+        self.locked_skipped = 0
         self.since = None
         if cfg.sync_since:
             self.since = datetime.fromisoformat(cfg.sync_since)
@@ -87,12 +88,18 @@ class Syncer:
                 log.info("Skipping '%s' (%s): still a preview / status=%s - will retry next run",
                          clip.title, clip.id, clip.status or "?")
                 continue
+            if not clip.download_unlocked:
+                # Not counted as a failure; picked up automatically once unlocked on suno.com.
+                log.debug("Skipping '%s' (%s): download locked in Suno", clip.title, clip.id)
+                self.locked_skipped += 1
+                continue
             yield clip
 
     # ----------------------------------------------------------------- run
     def run_once(self) -> int:
         log.info("Starting sync (already synced: %d)", self.state.count())
         done = failed = 0
+        self.locked_skipped = 0
         for clip in self.iter_candidates():
             try:
                 self.process(clip)
@@ -100,7 +107,8 @@ class Syncer:
             except Exception:
                 failed += 1
                 log.exception("Failed to sync '%s' (%s)", clip.title, clip.id)
-        log.info("Sync finished: %d new, %d failed", done, failed)
+        log.info("Sync finished: %d new, %d failed, %d skipped (download locked in Suno - unlock on suno.com to sync)",
+                 done, failed, self.locked_skipped)
         return failed
 
     def baseline(self) -> int:
@@ -133,7 +141,7 @@ class Syncer:
 
         try:
             mp3 = out_dir / f"{base}.mp3"
-            mp3.write_bytes(self.suno.download(clip.mp3_url))
+            mp3.write_bytes(self.suno.download(self.suno.download_url(clip)))
 
             cover = None
             jpg = out_dir / f"{base}.jpg"

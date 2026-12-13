@@ -51,6 +51,11 @@ class Config:
     suno_aligned_lyrics_path: str = field(
         default_factory=lambda: _str("SUNO_ALIGNED_LYRICS_PATH", "/api/gen/{id}/aligned_lyrics/v2/")
     )
+    # Official download endpoint (what the Download button calls). Returns a short-lived signed URL.
+    # Only called for songs Suno reports as download-unlocked, so it never spends a download.
+    suno_download_url: str = field(
+        default_factory=lambda: _str("SUNO_DOWNLOAD_URL", "https://suno.com/a/api/download/clip/{id}?format=mp3")
+    )
     user_agent: str = field(
         default_factory=lambda: _str(
             "SUNO_USER_AGENT",
