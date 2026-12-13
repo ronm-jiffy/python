@@ -1,0 +1,11 @@
+services:
+  suno-sync:
+    build: .
+    image: suno-sync:latest
+    container_name: suno-sync
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # Holds cookie, Google token, sync state (sqlite) and local copies of songs.
+      - ./data:/data
+    command: ["run"]

@@ -1,0 +1,128 @@
+"""Google Drive upload using a personal OAuth token (works with regular @gmail accounts).
+
+Service accounts can't be used here: they have no storage quota of their own,
+so uploads into a personal "My Drive" fail. Instead you authorise once with
+`python -m app auth-drive` and the refresh token is stored in /data.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload
+
+from .config import Config
+
+log = logging.getLogger(__name__)
+
+FOLDER_MIME = "application/vnd.google-apps.folder"
+
+
+def _q(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("'", "\\'")
+
+
+def authorize(cfg: Config, manual: bool = False) -> None:
+    """Interactive one-time OAuth consent. Saves token to cfg.gdrive_token."""
+    secret = Path(cfg.gdrive_client_secret)
+    if not secret.is_file():
+        raise SystemExit(
+            f"Missing OAuth client file {secret}. Create a 'Desktop app' OAuth client in Google Cloud "
+            "Console and save its JSON there (see README)."
+        )
+    port = cfg.gdrive_auth_port
+    flow = InstalledAppFlow.from_client_secrets_file(str(secret), cfg.gdrive_scopes)
+
+    if manual:
+        # Works on headless/remote servers: the browser will fail to load the
+        # localhost redirect; you just paste that URL back here.
+        os.environ.setdefault("OAUTHLIB_INSECURE_TRANSPORT", "1")
+        flow.redirect_uri = f"http://localhost:{port}/"
+        url, _ = flow.authorization_url(access_type="offline", prompt="consent")
+        print("\n1) Open this URL in any browser and approve access:\n\n" + url)
+        print(
+            "\n2) The browser will end on a 'localhost' page that fails to load - that's expected."
+            "\n   Copy the FULL address from the address bar and paste it here:\n"
+        )
+        resp = input("> ").strip()
+        flow.fetch_token(authorization_response=resp)
+        creds = flow.credentials
+    else:
+        # Container port must be published (-p 8765:8765) and you open the URL
+        # from a browser on the same machine.
+        creds = flow.run_local_server(
+            host="localhost",
+            bind_addr="0.0.0.0",
+            port=port,
+            open_browser=False,
+            access_type="offline",
+            prompt="consent",
+            authorization_prompt_message="Open this URL in your browser:\n{url}",
+        )
+
+    Path(cfg.gdrive_token).parent.mkdir(parents=True, exist_ok=True)
+    Path(cfg.gdrive_token).write_text(creds.to_json(), encoding="utf-8")
+    print(f"\nSaved Google token to {cfg.gdrive_token}")
+
+
+class Drive:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        token = Path(cfg.gdrive_token)
+        if not token.is_file():
+            raise RuntimeError(f"No Google token at {token}. Run: docker compose run --rm -p 8765:8765 suno-sync auth-drive")
+        creds = Credentials.from_authorized_user_file(str(token), cfg.gdrive_scopes)
+        if not creds.valid:
+            if creds.expired and creds.refresh_token:
+                creds.refresh(Request())
+                token.write_text(creds.to_json(), encoding="utf-8")
+            else:
+                raise RuntimeError("Google token invalid - re-run auth-drive")
+        self.svc = build("drive", "v3", credentials=creds, cache_discovery=False)
+        self._folder_cache: dict[tuple[str, str], str] = {}
+        self.root_id = cfg.gdrive_folder_id or self.ensure_folder(cfg.gdrive_folder_name, parent="root")
+
+    def ensure_folder(self, name: str, parent: str) -> str:
+        key = (parent, name)
+        if key in self._folder_cache:
+            return self._folder_cache[key]
+        q = (
+            f"name = '{_q(name)}' and mimeType = '{FOLDER_MIME}' "
+            f"and '{parent}' in parents and trashed = false"
+        )
+        res = self.svc.files().list(q=q, fields="files(id,name)", pageSize=1, spaces="drive").execute()
+        files = res.get("files", [])
+        if files:
+            fid = files[0]["id"]
+        else:
+            meta = {"name": name, "mimeType": FOLDER_MIME, "parents": [parent]}
+            fid = self.svc.files().create(body=meta, fields="id").execute()["id"]
+            log.info("Created Drive folder '%s'", name)
+        self._folder_cache[key] = fid
+        return fid
+
+    def find_file(self, name: str, parent: str) -> str | None:
+        q = f"name = '{_q(name)}' and '{parent}' in parents and trashed = false"
+        res = self.svc.files().list(q=q, fields="files(id)", pageSize=1, spaces="drive").execute()
+        files = res.get("files", [])
+        return files[0]["id"] if files else None
+
+    def upload(self, local: Path, parent: str, mime: str, description: str = "") -> str:
+        """Upload (or overwrite same-named file) and return the Drive file id."""
+        media = MediaFileUpload(str(local), mimetype=mime, resumable=True)
+        existing = self.find_file(local.name, parent)
+        if existing:
+            fid = self.svc.files().update(fileId=existing, media_body=media, fields="id").execute()["id"]
+            log.info("  updated on Drive: %s", local.name)
+        else:
+            body = {"name": local.name, "parents": [parent]}
+            if description:
+                body["description"] = description[:4000]
+            fid = self.svc.files().create(body=body, media_body=media, fields="id").execute()["id"]
+            log.info("  uploaded to Drive: %s", local.name)
+        return fid

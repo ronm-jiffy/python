@@ -1,0 +1,189 @@
+"""Find new finished songs in your Suno creations, tag them and push to Google Drive."""
+from __future__ import annotations
+
+import logging
+import re
+import shutil
+import tempfile
+from datetime import datetime
+from pathlib import Path
+
+from .config import Config
+from .state import State
+from .suno_client import Clip, SunoClient
+from .tagger import tag_mp3, to_jpeg
+
+log = logging.getLogger(__name__)
+
+_BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def safe_name(s: str, max_len: int = 80) -> str:
+    s = _BAD_CHARS.sub("_", s).strip().rstrip(".")
+    s = re.sub(r"\s+", " ", s)
+    return (s[:max_len].rstrip() or "Untitled")
+
+
+def parse_created(created_at: str) -> datetime | None:
+    if not created_at:
+        return None
+    try:
+        return datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def lyrics_text(clip: Clip, artist: str, created: datetime | None) -> str:
+    lines = [
+        f"Title:   {clip.title}",
+        f"Artist:  {artist}",
+        f"Created: {created.strftime('%Y-%m-%d %H:%M') if created else clip.created_at}",
+    ]
+    if clip.tags:
+        lines.append(f"Style:   {clip.tags}")
+    if clip.model_name:
+        lines.append(f"Model:   {clip.model_name}")
+    lines.append(f"Suno:    https://suno.com/song/{clip.id}")
+    if clip.description:
+        lines.append(f"Prompt:  {clip.description}")
+    lines += ["", "-" * 40, "", clip.lyrics or "(instrumental / no lyrics)", ""]
+    return "\n".join(lines)
+
+
+class Syncer:
+    def __init__(self, cfg: Config, use_drive: bool = True):
+        self.cfg = cfg
+        self.suno = SunoClient(cfg)
+        self.state = State(cfg.state_db)
+        self.drive = None
+        if cfg.gdrive_enabled and use_drive:
+            from .gdrive import Drive  # imported lazily so local-only mode needs no Google setup
+
+            self.drive = Drive(cfg)
+        self.since = None
+        if cfg.sync_since:
+            self.since = datetime.fromisoformat(cfg.sync_since)
+
+    # ----------------------------------------------------------------- scan
+    def iter_candidates(self):
+        """Yield new, finished clips (newest first) that still need syncing."""
+        known_streak = 0
+        for clip in self.suno.iter_my_clips():
+            if clip.is_trashed and not self.cfg.include_trashed:
+                continue
+            created = parse_created(clip.created_at)
+            if self.since and created and created.replace(tzinfo=None) < self.since:
+                log.info("Reached songs older than SYNC_SINCE (%s); stopping scan.", self.cfg.sync_since)
+                return
+            if self.state.is_synced(clip.id):
+                known_streak += 1
+                if self.cfg.stop_after_known and known_streak >= self.cfg.stop_after_known:
+                    log.info("Hit %d already-synced songs in a row; stopping scan.", known_streak)
+                    return
+                continue
+            known_streak = 0
+            if not clip.is_final:
+                log.info("Skipping '%s' (%s): still a preview / status=%s - will retry next run",
+                         clip.title, clip.id, clip.status or "?")
+                continue
+            yield clip
+
+    # ----------------------------------------------------------------- run
+    def run_once(self) -> int:
+        log.info("Starting sync (already synced: %d)", self.state.count())
+        done = failed = 0
+        for clip in self.iter_candidates():
+            try:
+                self.process(clip)
+                done += 1
+            except Exception:
+                failed += 1
+                log.exception("Failed to sync '%s' (%s)", clip.title, clip.id)
+        log.info("Sync finished: %d new, %d failed", done, failed)
+        return failed
+
+    def baseline(self) -> int:
+        """Mark every existing creation as synced without downloading (so only future songs are 'new')."""
+        n = 0
+        for clip in self.suno.iter_my_clips():
+            if not self.state.is_synced(clip.id) and clip.is_final:
+                self.state.mark(clip.id, clip.title, clip.created_at, drive_file="(baseline)")
+                n += 1
+        log.info("Baseline: marked %d existing songs as already synced", n)
+        return n
+
+    def process(self, clip: Clip) -> None:
+        cfg = self.cfg
+        created = parse_created(clip.created_at)
+        date_str = created.strftime("%Y-%m-%d") if created else "unknown-date"
+        artist = cfg.artist_name or clip.display_name or self.suno.user_display_name or "Unknown"
+        base = f"{date_str} - {safe_name(clip.title)} ({clip.id[:8]})"
+        log.info("Syncing '%s' [%s]", clip.title, clip.id)
+
+        # Local destination (temp dir if we shouldn't keep a local copy)
+        sub = self._subfolder(date_str, base)
+        tmp_root = None
+        if cfg.keep_local or not self.drive:
+            out_dir = cfg.local_dir / sub if sub else cfg.local_dir
+        else:
+            tmp_root = Path(tempfile.mkdtemp(prefix="suno_"))
+            out_dir = tmp_root
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            mp3 = out_dir / f"{base}.mp3"
+            mp3.write_bytes(self.suno.download(clip.mp3_url))
+
+            cover = None
+            jpg = out_dir / f"{base}.jpg"
+            if clip.image_url:
+                try:
+                    cover = to_jpeg(self.suno.download(clip.image_url))
+                    jpg.write_bytes(cover)
+                except Exception as e:
+                    log.warning("  no cover image: %s", e)
+
+            txt = out_dir / f"{base}.txt"
+            txt.write_text(lyrics_text(clip, artist, created), encoding="utf-8")
+
+            tag_mp3(
+                mp3,
+                title=clip.title,
+                artist=artist,
+                album=cfg.album_name,
+                date=created.strftime("%Y-%m-%dT%H:%M:%S") if created else "",
+                lyrics=clip.lyrics,
+                cover_jpeg=cover,
+                genre=clip.tags.split(",")[0].strip() if clip.tags else "",
+                comment=clip.tags,
+                suno_id=clip.id,
+                source_url=f"https://suno.com/song/{clip.id}",
+            )
+
+            drive_id = ""
+            if self.drive:
+                parent = self.drive.root_id
+                for part in Path(sub).parts if sub else ():
+                    parent = self.drive.ensure_folder(part, parent)
+                desc = f"{clip.title} - {artist} - {date_str}\nStyle: {clip.tags}\nhttps://suno.com/song/{clip.id}"
+                drive_id = self.drive.upload(mp3, parent, "audio/mpeg", desc)
+                if cfg.upload_image_file and cover:
+                    self.drive.upload(jpg, parent, "image/jpeg")
+                if cfg.upload_lyrics_file:
+                    self.drive.upload(txt, parent, "text/plain")
+
+            self.state.mark(clip.id, clip.title, clip.created_at, drive_id)
+        finally:
+            if tmp_root:
+                shutil.rmtree(tmp_root, ignore_errors=True)
+
+    def _subfolder(self, date_str: str, base: str) -> str:
+        layout = self.cfg.folder_layout
+        if layout == "month":
+            return date_str[:7]
+        if layout == "song":
+            return f"{date_str[:7]}/{base}"
+        return ""
+
+    def close(self) -> None:
+        self.state.close()
