@@ -11,6 +11,7 @@ from pathlib import Path
 from .config import Config
 from .state import State
 from .suno_client import Clip, SunoClient
+from . import songinfo
 from .tagger import tag_mp3, to_jpeg
 
 log = logging.getLogger(__name__)
@@ -160,22 +161,111 @@ class Syncer:
                 source_url=f"https://suno.com/song/{clip.id}",
             )
 
-            drive_id = ""
-            if self.drive:
-                parent = self.drive.root_id
-                for part in Path(sub).parts if sub else ():
-                    parent = self.drive.ensure_folder(part, parent)
-                desc = f"{clip.title} - {artist} - {date_str}\nStyle: {clip.tags}\nhttps://suno.com/song/{clip.id}"
-                drive_id = self.drive.upload(mp3, parent, "audio/mpeg", desc)
-                if cfg.upload_image_file and cover:
-                    self.drive.upload(jpg, parent, "image/jpeg")
-                if cfg.upload_lyrics_file:
-                    self.drive.upload(txt, parent, "text/plain")
+            info = {
+                "version": 1,
+                "suno_id": clip.id,
+                "title": clip.title,
+                "artist": artist,
+                "album": cfg.album_name,
+                "created_at": clip.created_at,
+                "tags": clip.tags,
+                "model": clip.model_name,
+                "duration": clip.duration,
+                "lyrics": clip.lyrics,
+                "timing": "none",
+                "lines": [],
+                "files": {"mp3": mp3.name, "cover": jpg.name if cover else "", "lyrics": txt.name},
+                "drive": {},
+                "static_link": "",
+            }
+            self._add_aligned_lyrics(info, out_dir, base)
+            songinfo.write(out_dir / f"{base}.json", info)
 
-            self.state.mark(clip.id, clip.title, clip.created_at, drive_id)
+            if self.drive:
+                self.publish_to_drive(info, out_dir, base, sub)
+
+            self.state.mark(clip.id, clip.title, clip.created_at, info["drive"].get("mp3", ""))
+            if info.get("static_link"):
+                log.info("  static share link: %s", info["static_link"])
         finally:
             if tmp_root:
                 shutil.rmtree(tmp_root, ignore_errors=True)
+
+    # ------------------------------------------------------- lyrics + drive
+    def _add_aligned_lyrics(self, info: dict, out_dir: Path, base: str) -> None:
+        if not info.get("suno_id") or not info.get("lyrics"):
+            return
+        lines = songinfo.normalize_aligned(self.suno.get_aligned_lyrics(info["suno_id"]))
+        if lines:
+            info["lines"] = lines
+            info["timing"] = "aligned"
+            lrc = out_dir / f"{base}.lrc"
+            lrc.write_text(songinfo.to_lrc(info), encoding="utf-8")
+            info["files"]["lrc"] = lrc.name
+
+    def publish_to_drive(self, info: dict, out_dir: Path, base: str, sub: str) -> None:
+        """Upload mp3/cover/lyrics/info json; optionally make them link-shareable."""
+        cfg = self.cfg
+        assert self.drive
+        parent = self.drive.root_id
+        for part in Path(sub).parts if sub else ():
+            parent = self.drive.ensure_folder(part, parent)
+        files = info["files"]
+        date_str = (info.get("created_at") or "")[:10]
+        desc = f"{info['title']} - {info['artist']} - {date_str}\nStyle: {info.get('tags', '')}"
+        if info.get("suno_id"):
+            desc += f"\nhttps://suno.com/song/{info['suno_id']}"
+
+        drive = info.setdefault("drive", {})
+        drive["mp3"] = self.drive.upload(out_dir / files["mp3"], parent, "audio/mpeg", desc)
+        cover = files.get("cover")
+        if cover and (out_dir / cover).is_file() and (cfg.upload_image_file or cfg.gdrive_link_sharing):
+            drive["cover"] = self.drive.upload(out_dir / cover, parent, "image/jpeg")
+        if cfg.upload_lyrics_file:
+            for key in ("lyrics", "lrc"):
+                if files.get(key) and (out_dir / files[key]).is_file():
+                    self.drive.upload(out_dir / files[key], parent, "text/plain")
+
+        # Info json last, so it contains the Drive ids the static player needs.
+        info_path = out_dir / f"{base}.json"
+        songinfo.write(info_path, info)
+        drive["info"] = self.drive.upload(info_path, parent, "application/json")
+        if cfg.gdrive_link_sharing:
+            for key in ("mp3", "cover", "info"):
+                if drive.get(key):
+                    self.drive.share_anyone_with_link(drive[key])
+            info["static_link"] = cfg.static_link(drive["info"])
+        songinfo.write(info_path, info)  # local copy keeps ids + link (Drive copy doesn't need the link)
+
+    def backfill(self) -> int:
+        """Upgrade already-downloaded songs: info json, timed lyrics, Drive publish."""
+        root = self.cfg.local_dir
+        n = 0
+        for mp3 in sorted(root.rglob("*.mp3")):
+            out_dir, base = mp3.parent, mp3.stem
+            info_path = out_dir / f"{base}.json"
+            info = songinfo.read(info_path) or songinfo.from_id3(mp3)
+            try:
+                jpg = out_dir / f"{base}.jpg"
+                if not jpg.is_file():
+                    data = songinfo.cover_from_id3(mp3)
+                    if data:
+                        jpg.write_bytes(data)
+                if jpg.is_file():
+                    info["files"]["cover"] = jpg.name
+                if info.get("timing") != "aligned":
+                    self._add_aligned_lyrics(info, out_dir, base)
+                songinfo.write(info_path, info)
+                if self.drive and (self.cfg.gdrive_link_sharing or not info.get("drive", {}).get("info")):
+                    sub = out_dir.relative_to(root).as_posix()
+                    self.publish_to_drive(info, out_dir, base, "" if sub == "." else sub)
+                n += 1
+                log.info("Backfilled %s (%s)%s", info["title"], info.get("timing"),
+                         f" -> {info['static_link']}" if info.get("static_link") else "")
+            except Exception:
+                log.exception("Backfill failed for %s", mp3.name)
+        log.info("Backfill done: %d songs", n)
+        return n
 
     def _subfolder(self, date_str: str, base: str) -> str:
         layout = self.cfg.folder_layout

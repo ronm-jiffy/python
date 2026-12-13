@@ -5,6 +5,8 @@
     python -m app check        # verify Suno login and list the newest songs
     python -m app dump-feed    # save raw feed JSON to /data/feed_page0.json (for debugging API changes)
     python -m app baseline     # mark all existing songs as synced -> only future songs get downloaded
+    python -m app backfill     # add info json / live lyrics / Drive links to songs downloaded earlier
+    python -m app serve        # web player + admin page for share links (port WEB_PORT)
     python -m app auth-drive [--manual]   # one-time Google Drive authorisation
 """
 from __future__ import annotations
@@ -63,6 +65,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("check")
     sub.add_parser("dump-feed")
     sub.add_parser("baseline")
+    sub.add_parser("backfill")
+    sub.add_parser("serve")
     a = sub.add_parser("auth-drive")
     a.add_argument("--manual", action="store_true", help="paste-the-redirect-URL flow for headless servers")
     args = p.parse_args(argv)
@@ -85,7 +89,21 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "dump-feed":
         return cmd_dump(cfg)
 
+    if cmd == "serve":
+        from .web import serve
+
+        serve(cfg)
+        return 0
+
     from .sync import Syncer
+
+    if cmd == "backfill":
+        s = Syncer(cfg)
+        try:
+            s.backfill()
+        finally:
+            s.close()
+        return 0
 
     if cmd == "baseline":
         s = Syncer(cfg, use_drive=False)

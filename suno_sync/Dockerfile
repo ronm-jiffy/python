@@ -15,14 +15,15 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
+COPY web ./web
 
 RUN useradd --create-home --uid 1000 suno \
  && mkdir -p /data && chown suno:suno /data
 USER suno
 
 VOLUME ["/data"]
-# Only used during the one-time `auth-drive` step
-EXPOSE 8765
+# 8080 = web player (serve), 8765 = one-time `auth-drive` step
+EXPOSE 8080 8765
 
 ENTRYPOINT ["python", "-m", "app"]
 CMD ["run"]

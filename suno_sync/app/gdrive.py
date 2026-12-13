@@ -112,6 +112,12 @@ class Drive:
         files = res.get("files", [])
         return files[0]["id"] if files else None
 
+    def share_anyone_with_link(self, file_id: str) -> None:
+        """'Anyone with the link can view' - needed for the static player to stream it."""
+        self.svc.permissions().create(
+            fileId=file_id, body={"type": "anyone", "role": "reader", "allowFileDiscovery": False}, fields="id"
+        ).execute()
+
     def upload(self, local: Path, parent: str, mime: str, description: str = "") -> str:
         """Upload (or overwrite same-named file) and return the Drive file id."""
         media = MediaFileUpload(str(local), mimetype=mime, resumable=True)

@@ -242,6 +242,15 @@ class SunoClient:
             if self.cfg.page_delay_sec:
                 time.sleep(self.cfg.page_delay_sec)
 
+    def get_aligned_lyrics(self, clip_id: str) -> dict[str, Any] | None:
+        """Word-level lyric timestamps (what suno.com uses for its live lyrics). None if unavailable."""
+        try:
+            data = self.get_json(self.cfg.suno_aligned_lyrics_path.format(id=clip_id))
+        except Exception as e:
+            log.info("  no aligned lyrics for %s: %s", clip_id, e)
+            return None
+        return data if isinstance(data, dict) else None
+
     def download(self, url: str, timeout: int = 180) -> bytes:
         """Download from Suno CDN (no auth needed, but send browser-like headers)."""
         for attempt in range(4):

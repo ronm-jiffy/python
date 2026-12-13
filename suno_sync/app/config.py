@@ -48,6 +48,9 @@ class Config:
             "/api/feed/v2?hide_disliked=false&hide_gen_stems=true&hide_studio_clips=true&page={page}",
         )
     )
+    suno_aligned_lyrics_path: str = field(
+        default_factory=lambda: _str("SUNO_ALIGNED_LYRICS_PATH", "/api/gen/{id}/aligned_lyrics/v2/")
+    )
     user_agent: str = field(
         default_factory=lambda: _str(
             "SUNO_USER_AGENT",
@@ -86,6 +89,19 @@ class Config:
     gdrive_token: str = field(default_factory=lambda: _str("GDRIVE_TOKEN", "/data/google_token.json"))
     gdrive_auth_port: int = field(default_factory=lambda: _int("GDRIVE_AUTH_PORT", 8765))
 
+    # Give every uploaded mp3/jpg/json "anyone with the link can view" so the
+    # static GitHub Pages player can stream them. Off by default.
+    gdrive_link_sharing: bool = field(default_factory=lambda: _bool("GDRIVE_LINK_SHARING", False))
+
+    # --- Sharing / players ------------------------------------------------
+    # Static player (GitHub Pages) base URL, e.g. https://ronm-jiffy.github.io/python/
+    static_player_url: str = field(default_factory=lambda: _str("STATIC_PLAYER_URL"))
+    # Public URL of the Docker player (e.g. Cloudflare Tunnel hostname), used in share links
+    public_base_url: str = field(default_factory=lambda: _str("PUBLIC_BASE_URL").rstrip("/"))
+    admin_user: str = field(default_factory=lambda: _str("ADMIN_USER", "admin"))
+    admin_password: str = field(default_factory=lambda: _str("ADMIN_PASSWORD"))
+    web_port: int = field(default_factory=lambda: _int("WEB_PORT", 8080))
+
     # --- Scheduling -------------------------------------------------------
     interval_minutes: int = field(default_factory=lambda: _int("INTERVAL_MINUTES", 60))
     log_level: str = field(default_factory=lambda: _str("LOG_LEVEL", "INFO").upper())
@@ -105,6 +121,16 @@ class Config:
     @property
     def state_db(self) -> Path:
         return self.data_dir / "state.sqlite3"
+
+    @property
+    def shares_db(self) -> Path:
+        return self.data_dir / "shares.sqlite3"
+
+    def static_link(self, info_file_id: str) -> str:
+        if not self.static_player_url or not info_file_id:
+            return ""
+        base = self.static_player_url if self.static_player_url.endswith("/") else self.static_player_url + "/"
+        return f"{base}#{info_file_id}"
 
     def load_cookie(self) -> str:
         """Cookie from env, else from cookie file (lets you rotate it without restarting compose)."""

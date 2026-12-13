@@ -1,4 +1,5 @@
 services:
+  # Downloads new Suno songs every INTERVAL_MINUTES and uploads them to Google Drive
   suno-sync:
     build: .
     image: suno-sync:latest
@@ -6,6 +7,31 @@ services:
     restart: unless-stopped
     env_file: .env
     volumes:
-      # Holds cookie, Google token, sync state (sqlite) and local copies of songs.
+      # Holds cookie, Google token, sync state, share links and the local song library.
       - ./data:/data
     command: ["run"]
+
+  # Web player + admin page for share links: http://<server>:8080/admin
+  player:
+    image: suno-sync:latest
+    container_name: suno-player
+    restart: unless-stopped
+    env_file: .env
+    depends_on: [suno-sync]
+    volumes:
+      - ./data:/data
+    ports:
+      - "${WEB_PORT:-8080}:${WEB_PORT:-8080}"
+    command: ["serve"]
+
+  # Optional: expose the player to friends on the internet without opening router ports.
+  # Start with:  docker compose --profile tunnel up -d   (needs CLOUDFLARE_TUNNEL_TOKEN in .env)
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: suno-tunnel
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    depends_on: [player]
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN}
