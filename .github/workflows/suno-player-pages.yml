@@ -1,0 +1,58 @@
+# Publishes the suno_sync static song player to GitHub Pages:
+#   https://<user>.github.io/<repo>/#<driveInfoFileId>
+# Setup (once): Settings -> Pages -> Source: "GitHub Actions";
+#               Settings -> Secrets and variables -> Actions -> Variables:
+#                 SUNO_PLAYER_GDRIVE_API_KEY   (Google API key, restricted to Drive API + this site's referrer)
+#                 SUNO_PLAYER_ALLOW_DOWNLOAD   (optional: "true" to show a Download button)
+name: suno-player-pages
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "suno_sync/web/**"
+      - ".github/workflows/suno-player-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: suno_sync/web
+
+      - name: Build site
+        env:
+          API_KEY: ${{ vars.SUNO_PLAYER_GDRIVE_API_KEY }}
+          ALLOW_DOWNLOAD: ${{ vars.SUNO_PLAYER_ALLOW_DOWNLOAD }}
+        run: |
+          mkdir -p _site
+          cp suno_sync/web/static-player.html _site/index.html
+          cp suno_sync/web/player.css suno_sync/web/player.js suno_sync/web/privacy.html _site/
+          python3 - <<'EOF'
+          import json, os
+          cfg = {"apiKey": os.environ.get("API_KEY", ""),
+                 "allowDownload": os.environ.get("ALLOW_DOWNLOAD", "").lower() == "true"}
+          open("_site/config.js", "w").write("window.SUNO_PLAYER_CONFIG = " + json.dumps(cfg) + ";\n")
+          EOF
+          touch _site/.nojekyll
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>{{ title }}{% if artist %} · {{ artist }}{% endif %}</title>
+  <meta name="description" content="{{ description }}">
+  <meta name="theme-color" content="#0b0b10">
+  <!-- Link previews (WhatsApp, Telegram, iMessage, Facebook, X) -->
+  <meta property="og:type" content="music.song">
+  <meta property="og:title" content="{{ title }}{% if artist %} · {{ artist }}{% endif %}">
+  <meta property="og:description" content="{{ description }}">
+  <meta property="og:url" content="{{ og_url }}">
+  <meta property="og:image" content="{{ og_image }}">
+  <meta property="og:image:alt" content="Cover art for {{ title }}">
+  <meta property="og:audio" content="{{ og_audio }}">
+  <meta property="og:audio:type" content="audio/mpeg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{{ title }}">
+  <meta name="twitter:description" content="{{ description }}">
+  <meta name="twitter:image" content="{{ og_image }}">
+  <link rel="icon" href="{{ page.cover_url }}">
+  <link rel="stylesheet" href="/static/player.css">
+</head>
+<body>
+  <main id="player"></main>
+  <script id="song-data" type="application/json">{{ page | tojson }}</script>
+  <script src="/static/player.js"></script>
+  <script>
+    SunoPlayer.mount(document.getElementById("player"), JSON.parse(document.getElementById("song-data").textContent));
+  </script>
+</body>
+</html>

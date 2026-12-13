@@ -1,3 +1,20 @@
+"""
+Face & Video Classifier Frontend (GUI)
+
+This module provides the Tkinter-based graphical user interface for the Face & Video Classifier.
+It handles:
+- Configuration management (loading/saving YAML configs)
+- Folder selection via file dialogs
+- Processing execution with progress tracking in a separate thread
+- Real-time log display and progress bar updates
+- Help and about dialogs
+
+The application maintains a responsive UI by running heavy processing operations
+in separate threads while keeping the main GUI thread responsive to user input.
+
+Author: Ron Misgav
+Version: 1.0.0
+"""
 import sys
 import os
 import datetime  # For timestamping log entries
@@ -76,6 +93,9 @@ import os
 import threading
 import yaml
 import pyperclip
+import subprocess
+import platform
+from typing import Dict, Any
 # Ensure backend imports are correct. These should be available in the bundled app.
 from backend import main_with_progress, estimate_image_analysis_time, estimate_video_analysis_time, \
     load_reference_faces, estimate_reference_analysis_time
@@ -87,13 +107,21 @@ app_logger = logging.getLogger('my_app_logger')
 
 
 ## -----------Common funcitons:--------------
-def timestamp():
-    # This timestamp is used for GUI log, if you implement a GUI log.
-    # For file logs, logging.Formatter handles timestamps.
+def timestamp() -> str:
+    """Generate formatted timestamp string for GUI log entries (file logs use logging.Formatter)."""
     return time.strftime("%d/%m/%Y %H:%M:%S")
 
 
 def format_seconds(seconds: int) -> str:
+    """
+    Convert seconds to human-readable time format.
+
+    Args:
+        seconds: Duration in seconds
+
+    Returns:
+        Formatted string like "5 seconds", "2:30 minutes", or "1:23:45 hours"
+    """
     seconds = int(seconds)
     if seconds < 60:
         return f"{seconds} seconds"
@@ -106,6 +134,75 @@ def format_seconds(seconds: int) -> str:
         minutes = (seconds % 3600) // 60
         sec = seconds % 60
         return f"{hours}:{minutes:02d}:{sec:02d} hours"
+
+
+def open_folder(folder_path: str) -> None:
+    """
+    Open a folder in the system file explorer.
+
+    Args:
+        folder_path: Path to the folder to open
+    """
+    try:
+        if not os.path.exists(folder_path):
+            app_logger.warning(f"Folder does not exist: {folder_path}")
+            return
+
+        if platform.system() == 'Windows':
+            os.startfile(folder_path)
+        elif platform.system() == 'Darwin':
+            subprocess.Popen(['open', folder_path])
+        else:  # Linux
+            subprocess.Popen(['xdg-open', folder_path])
+        app_logger.info(f"Opened folder: {folder_path}")
+    except Exception as e:
+        app_logger.error(f"Failed to open folder {folder_path}: {e}")
+
+
+def validate_config(config: Dict[str, Any]) -> tuple:
+    """
+    Validate configuration values.
+
+    Checks:
+    - Thresholds are in range [0.0, 1.0]
+    - Match threshold < Maybe threshold
+    - Folders exist
+    - Frame interval is positive integer
+
+    Args:
+        config: Configuration dictionary to validate
+
+    Returns:
+        Tuple of (is_valid, error_message) where error_message is None if valid
+    """
+    try:
+        match_thr = float(config.get('match_threshold', MATCH_THR_DEFAULT))
+        maybe_thr = float(config.get('maybe_threshold', MAYBE_THR_DEFAULT))
+        frame_int = int(config.get('frame_interval', 30))
+
+        if not (0.0 <= match_thr <= 1.0):
+            return False, f"Match threshold must be between 0.0 and 1.0, got {match_thr}"
+        if not (0.0 <= maybe_thr <= 1.0):
+            return False, f"Maybe threshold must be between 0.0 and 1.0, got {maybe_thr}"
+        if match_thr >= maybe_thr:
+            return False, f"Match threshold ({match_thr}) must be less than Maybe threshold ({maybe_thr})"
+
+        if frame_int <= 0:
+            return False, f"Frame interval must be positive integer, got {frame_int}"
+
+        ref_folder = config.get('reference_folder', '')
+        if ref_folder and not os.path.isdir(ref_folder):
+            return False, f"Reference folder does not exist: {ref_folder}"
+
+        input_folder = config.get('input_folder', '')
+        if input_folder and not os.path.isdir(input_folder):
+            return False, f"Input folder does not exist: {input_folder}"
+
+        return True, None
+    except ValueError as e:
+        return False, f"Invalid configuration value: {e}"
+    except Exception as e:
+        return False, f"Configuration validation error: {e}"
 
 
 ## ----------------------------------
@@ -446,6 +543,12 @@ class App(tk.Tk):
         return ProcessLogInterface(log_text_widget, self.single_progress_var, self.single_progress_bar, log_window)
 
     def start_processing(self):
+        try:
+            frame_interval = int(self.frame_interval_entry.get())
+        except ValueError:
+            messagebox.showerror("Configuration Error", "Frame interval must be a whole number.")
+            return
+
         config_for_processing = {
             'input_folder': self.input_folder_entry.get(),
             'reference_folder': self.reference_folder_entry.get(),
@@ -454,8 +557,15 @@ class App(tk.Tk):
             'video_match_folder': self.video_match_folder_entry.get(),
             'match_threshold': float(self.match_thresh_scale.get()),
             'maybe_threshold': float(self.maybe_thresh_scale.get()),
-            'frame_interval': int(self.frame_interval_entry.get()),
+            'frame_interval': frame_interval,
         }
+
+        # Validate configuration before processing
+        is_valid, error_msg = validate_config(config_for_processing)
+        if not is_valid:
+            app_logger.error(f"Configuration validation failed: {error_msg}")
+            messagebox.showerror("Configuration Error", f"Invalid configuration:\n{error_msg}")
+            return
 
         self.save_config_to_file(
             os.path.join(os.path.dirname(sys.executable) if hasattr(sys, '_MEIPASS') else os.getcwd(),
@@ -524,7 +634,17 @@ class App(tk.Tk):
                     current_global_step_offset=current_global_step_offset  # Pass the offset from reference phase
                 )
                 log_win_interface.write_log("Processing complete.")
-                messagebox.showinfo("Processing Complete", "All tasks finished successfully!")
+
+                # Offer to open output folders
+                open_results = messagebox.askyesno(
+                    "Processing Complete",
+                    "All tasks finished successfully!\n\nWould you like to open the output folders?"
+                )
+                if open_results:
+                    for key in ('match_folder', 'maybe_folder', 'video_match_folder'):
+                        folder = config_for_processing.get(key, '')
+                        if os.path.isdir(folder):
+                            open_folder(folder)
 
             except Exception as e:
                 app_logger.exception("Error during processing:")

@@ -1,0 +1,140 @@
+"""Entry point.
+
+    python -m app run          # loop forever, sync every INTERVAL_MINUTES (default for Docker)
+    python -m app sync         # one sync pass, then exit
+    python -m app check        # verify Suno login and list the newest songs
+    python -m app dump-feed    # save raw feed JSON to /data/feed_page0.json (for debugging API changes)
+    python -m app baseline     # mark all existing songs as synced -> only future songs get downloaded
+    python -m app backfill     # add info json / live lyrics / Drive links to songs downloaded earlier
+    python -m app serve        # web player + admin page for share links (port WEB_PORT)
+    python -m app auth-drive [--manual]   # one-time Google Drive authorisation
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import signal
+import sys
+import time
+
+from .config import Config
+
+log = logging.getLogger("suno-sync")
+_stop = False
+
+
+def _handle_stop(signum, _frame):
+    global _stop
+    _stop = True
+    log.info("Signal %s received, stopping after current step...", signum)
+
+
+def cmd_check(cfg: Config) -> int:
+    from .suno_client import SunoClient
+
+    c = SunoClient(cfg)
+    items = c.feed_page(0)
+    print(f"Login OK (user: {c.user_display_name or '?'}). Page 0 has {len(items)} clips:\n")
+    from .suno_client import Clip
+
+    for d in items[:20]:
+        clip = Clip.from_api(d)
+        flag = "FINAL  " if clip.is_final else "PREVIEW"
+        print(f"  [{flag}] {clip.created_at[:16]}  {clip.title[:50]:<50}  status={clip.status}  id={clip.id}")
+    return 0
+
+
+def cmd_dump(cfg: Config) -> int:
+    from .suno_client import SunoClient
+
+    c = SunoClient(cfg)
+    data = c.get_json(cfg.suno_feed_path.format(page=0))
+    out = cfg.data_dir / "feed_page0.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Wrote {out}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="suno-sync")
+    sub = p.add_subparsers(dest="cmd")
+    sub.add_parser("run")
+    sub.add_parser("sync")
+    sub.add_parser("check")
+    sub.add_parser("dump-feed")
+    sub.add_parser("baseline")
+    sub.add_parser("backfill")
+    sub.add_parser("serve")
+    a = sub.add_parser("auth-drive")
+    a.add_argument("--manual", action="store_true", help="paste-the-redirect-URL flow for headless servers")
+    args = p.parse_args(argv)
+    cmd = args.cmd or "run"
+
+    cfg = Config()
+    logging.basicConfig(
+        level=getattr(logging, cfg.log_level, logging.INFO),
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+    )
+    logging.getLogger("googleapiclient.discovery_cache").setLevel(logging.ERROR)
+
+    if cmd == "auth-drive":
+        from .gdrive import authorize
+
+        authorize(cfg, manual=args.manual)
+        return 0
+    if cmd == "check":
+        return cmd_check(cfg)
+    if cmd == "dump-feed":
+        return cmd_dump(cfg)
+
+    if cmd == "serve":
+        from .web import serve
+
+        serve(cfg)
+        return 0
+
+    from .sync import Syncer
+
+    if cmd == "backfill":
+        s = Syncer(cfg)
+        try:
+            s.backfill()
+        finally:
+            s.close()
+        return 0
+
+    if cmd == "baseline":
+        s = Syncer(cfg, use_drive=False)
+        s.baseline()
+        s.close()
+        return 0
+    if cmd == "sync":
+        s = Syncer(cfg)
+        try:
+            return 1 if s.run_once() else 0
+        finally:
+            s.close()
+
+    # cmd == "run": loop
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+    log.info("Running every %d minutes", cfg.interval_minutes)
+    while not _stop:
+        try:
+            s = Syncer(cfg)
+            try:
+                s.run_once()
+            finally:
+                s.close()
+        except Exception:
+            log.exception("Sync pass failed")
+        deadline = time.time() + cfg.interval_minutes * 60
+        while not _stop and time.time() < deadline:
+            time.sleep(5)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
