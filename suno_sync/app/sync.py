@@ -5,6 +5,7 @@ import logging
 import re
 import shutil
 import tempfile
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 
@@ -121,7 +122,8 @@ class Syncer:
         log.info("Baseline: marked %d existing songs as already synced", n)
         return n
 
-    def process(self, clip: Clip) -> None:
+    def process(self, clip: Clip, source: Path | None = None) -> None:
+        """Download (or, with `source`, take an existing local mp3), tag, and publish one song."""
         cfg = self.cfg
         created = parse_created(clip.created_at)
         date_str = created.strftime("%Y-%m-%d") if created else "unknown-date"
@@ -141,7 +143,11 @@ class Syncer:
 
         try:
             mp3 = out_dir / f"{base}.mp3"
-            mp3.write_bytes(self.suno.download(self.suno.download_url(clip)))
+            if source is not None:
+                if source.resolve() != mp3.resolve():
+                    shutil.copyfile(source, mp3)
+            else:
+                mp3.write_bytes(self.suno.download(self.suno.download_url(clip)))
 
             cover = None
             jpg = out_dir / f"{base}.jpg"
@@ -244,6 +250,64 @@ class Syncer:
                     self.drive.share_anyone_with_link(drive[key])
             info["static_link"] = cfg.static_link(drive["info"])
         songinfo.write(info_path, info)  # local copy keeps ids + link (Drive copy doesn't need the link)
+
+    # ---------------------------------------------------------------- import
+    @staticmethod
+    def _title_key(s: str) -> str:
+        s = unicodedata.normalize("NFKD", s)
+        s = "".join(ch for ch in s if not unicodedata.combining(ch))  # drop Hebrew vowel marks / accents
+        return re.sub(r"[\W_]+", "", s.lower())
+
+    def import_folder(self, folder: Path, dry_run: bool = False) -> int:
+        """Import mp3s you downloaded from Suno earlier (e.g. before download limits).
+
+        Each file is matched to one of your Suno songs by its file name (= title) and,
+        when several versions share a title, by length (within 2 s). Matched files get
+        the same treatment as synced songs: tags, cover, lyrics + live lyrics from Suno,
+        Drive upload and share link. Nothing is downloaded from Suno except song details.
+        """
+        from mutagen.mp3 import MP3
+
+        files = sorted(p for p in folder.glob("*") if p.is_file())
+        if not files:
+            log.info("No files in %s", folder)
+            return 0
+        clips = list(self.suno.iter_my_clips())
+        by_title: dict[str, list[Clip]] = {}
+        for c in clips:
+            by_title.setdefault(self._title_key(c.title), []).append(c)
+
+        done = 0
+        for f in files:
+            if f.suffix.lower() != ".mp3":
+                log.info("Skip %s: not an mp3", f.name)
+                continue
+            try:
+                length = MP3(f).info.length
+            except Exception as e:
+                log.warning("Skip %s: can't read mp3 (%s)", f.name, e)
+                continue
+            cands = by_title.get(self._title_key(f.stem), [])
+            if len(cands) > 1:
+                cands = [c for c in cands if c.duration and abs(c.duration - length) <= 2]
+            if len(cands) != 1:
+                log.warning("Skip %s (%.0fs): %s", f.name, length,
+                            "no Suno song with this title" if not cands else f"{len(cands)} possible versions")
+                continue
+            clip = cands[0]
+            if self.state.is_synced(clip.id):
+                log.info("Skip %s: already synced as '%s' [%s]", f.name, clip.title, clip.id)
+                continue
+            log.info("Match %s (%.0fs) -> '%s' %s [%s]", f.name, length, clip.title, clip.created_at[:10], clip.id)
+            if dry_run:
+                continue
+            try:
+                self.process(clip, source=f)
+                done += 1
+            except Exception:
+                log.exception("Failed to import %s", f.name)
+        log.info("Import finished: %d imported%s", done, " (dry run - nothing written)" if dry_run else "")
+        return done
 
     def backfill(self) -> int:
         """Upgrade already-downloaded songs: info json, timed lyrics, Drive publish."""

@@ -110,6 +110,7 @@ docker compose run --rm suno-sync sync
 | `auth-drive [--manual]` | Google Drive authorisation |
 | `serve` | web player + admin page for share links (the `player` compose service runs this) |
 | `backfill` | upgrade songs downloaded earlier: info json, live lyrics, Drive sharing/links |
+| `import [--dry-run] [folder]` | import mp3s you downloaded from Suno yourself (default `data/import`). Files are matched to your songs by file name = title (and length when several versions share a title), then tagged, given lyrics/live lyrics from Suno, uploaded and shared like synced songs. Use `--dry-run` first to see the matches. |
 
 ## 4. Sharing songs with friends
 
