@@ -9,6 +9,7 @@
     python -m app drive-layout # move songs already on Drive into the current GDRIVE_LAYOUT
     python -m app phone-page   # rebuild web/songs.html (password-locked list of all songs + share buttons)
     python -m app import [--dry-run] [folder]   # tag + upload mp3s you downloaded from Suno before (default data/import)
+    python -m app play [words] [--random|--all] [--list]   # play songs from your Suno library (stream only, nothing saved)
     python -m app serve        # web player + admin page for share links (port WEB_PORT)
     python -m app auth-drive [--manual]   # one-time Google Drive authorisation
 """
@@ -75,6 +76,12 @@ def main(argv: list[str] | None = None) -> int:
     im = sub.add_parser("import", help="import mp3s you already downloaded from Suno (default folder: data/import)")
     im.add_argument("folder", nargs="?", help="folder with the mp3 files (default: <DATA_DIR>/import)")
     im.add_argument("--dry-run", action="store_true", help="only show how files match, change nothing")
+    pl = sub.add_parser("play", help="play songs from your Suno library on this machine (stream only, nothing saved)")
+    pl.add_argument("query", nargs="*", help="words from the title (default: newest song)")
+    g = pl.add_mutually_exclusive_group()
+    g.add_argument("--random", action="store_true", help="all matching songs, shuffled")
+    g.add_argument("--all", action="store_true", help="all matching songs, newest first")
+    pl.add_argument("--list", action="store_true", help="only list matching songs")
     sub.add_parser("serve")
     a = sub.add_parser("auth-drive")
     a.add_argument("--manual", action="store_true", help="paste-the-redirect-URL flow for headless servers")
@@ -113,6 +120,14 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             s.close()
         return 0
+
+    if cmd == "play":
+        from . import player
+
+        mode = "random" if args.random else "all" if (args.all or args.list) else "newest"
+        if args.query and mode == "newest":
+            mode = "first"
+        return player.run(cfg, " ".join(args.query), mode, list_only=args.list)
 
     if cmd == "phone-page":
         from .phone_page import build

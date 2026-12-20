@@ -1,4 +1,4 @@
-"""Run suno-sync on a Windows PC without Docker.
+"""Run suno-sync without Docker (Windows PC, or the Linux server host for `play`).
 
 Loads settings from .env (like docker compose does) and uses ./data instead of /data.
 Usage:  .venv\\Scripts\\python.exe local_run.py <command> [args]   e.g.  serve | sync | phone-page

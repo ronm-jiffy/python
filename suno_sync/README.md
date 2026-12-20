@@ -33,6 +33,14 @@ audio/
 On Android, sync `audio/synced` to `Music` with **Autosync for Google Drive** (download only), then in Spotify: Settings → Local files → *Show audio files from this device*.
 Folder names are set in `.env` (`GDRIVE_FOLDER_NAME`, `GDRIVE_EXTRAS_FOLDER`); after changing them run `.venv\Scripts\python.exe local_run.py drive-layout`.
 
+## Play songs (stream only)
+
+Plays songs from the Suno library on the machine's speakers, like suno.com does; nothing is saved.
+- **Home server (Linux):** `sudo apt install mpv python3-venv` once, then `./play_song.sh` (newest), `./play_song.sh skibidi`, `./play_song.sh --random`, `./play_song.sh --list`. Run it on the host, not in Docker (the container has no sound).
+- **This PC:** `play_song.bat` with the same options (uses VLC).
+
+Keys: `q` = next song, `Ctrl+C` = stop.
+
 ## Add songs
 
 Unlock a song on suno.com (Download → Unlock & Download), then run `sync_songs.bat` (the home server also syncs it within an hour). Songs downloaded earlier: put the MP3s (file name = song title) in `data\import` and run `.venv\Scripts\python.exe local_run.py import`.
