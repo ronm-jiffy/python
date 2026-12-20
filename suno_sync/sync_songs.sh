@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+echo "=== 1/2  Syncing new songs from Suno ==="
+SYNC_RESULT=0
+docker compose run --rm -T suno-sync sync || SYNC_RESULT=$?
+if [ "$SYNC_RESULT" -ne 0 ]; then
+  echo "Some songs failed to sync (exit $SYNC_RESULT). Check logs above."
+fi
+
+echo ""
+echo "=== 2/2  Updating the phone page ==="
+docker compose run --rm -T suno-sync phone-page
+
+if git diff --quiet -- web/songs.html && git ls-files --error-unmatch web/songs.html >/dev/null 2>&1; then
+  echo "No changes - phone page is already up to date."
+else
+  echo "Publishing to GitHub..."
+  git add -- web/songs.html
+  git commit -q -m "suno_sync: update My songs page" -- web/songs.html
+  git push -q
+  echo "Done. GitHub updates the page in about a minute."
+fi
+
+exit "$SYNC_RESULT"

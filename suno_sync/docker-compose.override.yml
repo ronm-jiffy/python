@@ -1,0 +1,8 @@
+services:
+  suno-sync:
+    user: "${PUID:-1001}:${PGID:-1001}"
+    volumes:
+      - ./data:/data
+      - ./web:/opt/suno-sync/web
+  player:
+    user: "${PUID:-1001}:${PGID:-1001}"
