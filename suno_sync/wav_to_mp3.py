@@ -1,4 +1,5 @@
-"""Convert a WAV file back to MP3 (libmp3lame), optionally copy ID3 tags, and measure quality loss."""
+"""Convert a WAV file back to MP3 (libmp3lame), optionally trim silence to exact track length,
+copy ID3 tags, and measure quality loss."""
 from __future__ import annotations
 
 import argparse
@@ -61,14 +62,70 @@ def copy_id3_tags(source_mp3: Path, target_mp3: Path) -> None:
     dst.save(str(target_mp3), v2_version=3)
 
 
+def _trim_filter(threshold_db: float, target_duration: float | None) -> tuple[str, list[str]]:
+    """Build ffmpeg -af filter and extra args for dynamic silence trimming.
+
+    When target_duration is set: trims leading silence dynamically, pads if needed,
+    and cuts to the exact target_duration (preserving natural fade-outs).
+    When target_duration is None: trims both leading and trailing silence.
+    """
+    lead = f"silenceremove=start_periods=1:start_duration=0:start_threshold={threshold_db}dB"
+    if target_duration is not None and target_duration > 0:
+        return f"{lead},apad", ["-t", f"{target_duration:.6f}"]
+    return f"{lead},areverse,{lead},areverse", []
+
+
+def trim_wav(
+    wav_path: str | Path,
+    output_wav: str | Path | None = None,
+    *,
+    threshold_db: float = -60.0,
+    target_duration: float | None = None,
+) -> Path:
+    """Trim leading (and optionally trailing) silence from a WAV file dynamically."""
+    src = Path(wav_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"WAV file not found: {src}")
+
+    in_place = output_wav is None or Path(output_wav).resolve() == src.resolve()
+    dst = src.with_suffix(".trimmed.wav") if in_place else Path(output_wav)
+    dst.parent.mkdir(parents=True, exist_ok=True)
+
+    af, extra = _trim_filter(threshold_db, target_duration)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-i",
+        str(src),
+        "-vn",
+        "-af",
+        af,
+        *extra,
+        "-c:a",
+        "pcm_f32le",
+        str(dst),
+    ]
+    subprocess.run(cmd, check=True)
+    if in_place:
+        dst.replace(src)
+        return src
+    return dst
+
+
 def wav_to_mp3(
     wav_path: str | Path,
     output_mp3: str | Path | None = None,
     *,
     bitrate: str = "320k",
     source_mp3: str | Path | None = None,
+    trim_silence: bool = False,
+    threshold_db: float = -60.0,
+    target_duration: float | None = None,
 ) -> Path:
-    """Convert wav_path to MP3 using libmp3lame and optionally copy ID3 tags from source_mp3."""
+    """Convert wav_path to MP3 using libmp3lame, optionally trimming silence to exact target_duration."""
     wav_path = Path(wav_path)
     if not wav_path.is_file():
         raise FileNotFoundError(f"WAV file not found: {wav_path}")
@@ -80,6 +137,9 @@ def wav_to_mp3(
         out = Path(output_mp3)
         out.parent.mkdir(parents=True, exist_ok=True)
 
+    if target_duration is None and trim_silence and source_mp3 is not None:
+        target_duration = ffprobe_info(Path(source_mp3))["duration_s"] or None
+
     cmd = [
         "ffmpeg",
         "-y",
@@ -89,6 +149,14 @@ def wav_to_mp3(
         "-i",
         str(wav_path),
         "-vn",
+    ]
+    if trim_silence:
+        af, extra = _trim_filter(threshold_db, target_duration)
+        cmd += ["-af", af, *extra]
+    elif target_duration is not None and target_duration > 0:
+        cmd += ["-t", f"{target_duration:.6f}"]
+
+    cmd += [
         "-c:a",
         "libmp3lame",
         "-b:a",
@@ -125,7 +193,6 @@ def _find_best_lag(ref: array.array, test: array.array, max_lag: int = 2400) -> 
 
     best_lag = 0
     best_score = -1e30
-    # Coarse search (step 16), then fine search around best
     for lag in range(-max_lag, max_lag + 1, 16):
         s = 0.0
         for i in range(0, window, 4):
@@ -192,21 +259,34 @@ def compare_audio(original_path: str | Path, candidate_path: str | Path) -> dict
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Convert WAV to MP3, optionally copy ID3 tags, and measure quality loss.")
+    p = argparse.ArgumentParser(
+        description="Convert WAV to MP3, optionally trim silence to exact track length, copy ID3 tags, and measure quality."
+    )
     p.add_argument("wav", help="Input WAV file")
     p.add_argument("-o", "--output", help="Output MP3 path (default: data/mp3/<name>.mp3)")
     p.add_argument("-b", "--bitrate", default="320k", help="MP3 bitrate, e.g. 320k, 192k (default: 320k)")
-    p.add_argument("--source-mp3", help="Original MP3 to copy ID3 tags from")
+    p.add_argument("--source-mp3", help="Original MP3 to copy ID3 tags (and duration when --trim-silence is set) from")
+    p.add_argument("--trim-silence", action="store_true", help="Dynamically trim leading silence (and match --duration if given)")
+    p.add_argument("--threshold-db", type=float, default=-60.0, help="Silence threshold in dB (default: -60.0)")
+    p.add_argument("--duration", type=float, default=None, help="Exact target duration in seconds (e.g. from Suno track metadata)")
     p.add_argument("--compare", help="Original audio file to compare quality against")
     args = p.parse_args(argv)
 
-    out = wav_to_mp3(args.wav, args.output, bitrate=args.bitrate, source_mp3=args.source_mp3)
-    print(f"Wrote: {out}")
+    out = wav_to_mp3(
+        args.wav,
+        args.output,
+        bitrate=args.bitrate,
+        source_mp3=args.source_mp3,
+        trim_silence=args.trim_silence,
+        threshold_db=args.threshold_db,
+        target_duration=args.duration,
+    )
+    print(f"Wrote: {out}  ({ffprobe_info(out)['duration_s']:.3f}s)")
 
     if args.compare:
-        print("\n--- Original MP3 vs 32-bit WAV ---")
+        print("\n--- Original MP3 vs WAV ---")
         print(json.dumps(compare_audio(args.compare, args.wav), indent=2))
-        print("\n--- Original MP3 vs Round-tripped MP3 ---")
+        print("\n--- Original MP3 vs Output MP3 ---")
         print(json.dumps(compare_audio(args.compare, out), indent=2))
 
     return 0
