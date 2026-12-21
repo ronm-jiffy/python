@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 # Runs locally from .venv (locked songs need this machine's sound card), not in Docker.
 SONG="${1:-}"
 run_app() {
-  if [ -n "$SONG" ]; then .venv/bin/python -m app "$@"; else docker compose run --rm -T suno-sync "$@"; fi
+  if [ -n "$SONG" ]; then .venv/bin/python local_run.py "$@"; else docker compose run --rm -T suno-sync "$@"; fi
 }
 
 echo "=== 1/2  Syncing ${SONG:+'$SONG' from }Suno ==="
