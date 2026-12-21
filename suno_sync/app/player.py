@@ -212,15 +212,25 @@ def play_in_browser(cfg: Config, clips: list[Clip], *, headless: bool = True) ->
     return 0
 
 
+def _needs_browser(clip: Clip) -> bool:
+    """Return True if Suno serves this clip only as a web-player encoded stream."""
+    media_urls = clip.raw.get("media_urls") or []
+    if any(m.get("encoding") for m in media_urls if m.get("url")):
+        return True
+    if not clip.audio_url.startswith("http") or "forbidden" in clip.audio_url:
+        return True
+    return False
+
+
 def run(
     cfg: Config,
     query: str = "",
     mode: str = "newest",
     list_only: bool = False,
     output_wav: str | Path | None = None,
-    browser: bool = False,
+    browser: bool | None = None,
 ) -> int:
-    if browser:
+    if browser is True:
         if output_wav is not None:
             raise ValueError("browser playback does not support output_wav")
         clips = choose(list(SunoClient(cfg).iter_my_clips()), query, mode)
@@ -236,6 +246,15 @@ def run(
     items = _local_items(cfg, query, mode)
     if not items:
         clips = choose(list(SunoClient(cfg).iter_my_clips()), query, mode)
+        if not clips:
+            print(f"No song matches '{query}'." if query else "No playable songs found.")
+            return 1
+        if list_only:
+            for i, c in enumerate(clips, 1):
+                print(f"{i:3}. {c.created_at[:10]}  {_mmss(c.duration):>5}  {c.title}")
+            return 0
+        if browser is None and output_wav is None and any(_needs_browser(c) for c in clips):
+            return play_in_browser(cfg, clips)
         items = [(c.title, c.created_at, c.duration, stream_url(c)) for c in clips]
 
     if not items:

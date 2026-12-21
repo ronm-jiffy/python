@@ -56,7 +56,7 @@ def play_song(
     all_songs: bool = False,
     list_only: bool = False,
     output_wav: str | Path | None = None,
-    browser: bool = False,
+    browser: bool | None = None,
 ) -> int:
     """Play song(s) from your Suno library on this machine's speakers, or record local songs to WAV.
 
@@ -69,7 +69,9 @@ def play_song(
         list_only: Print matching songs without playing them.
         output_wav: Optional path to write decoded local audio silently to a WAV file
             via mpv (--ao=pcm) instead of playing through speakers.
-        browser: Play via Suno's web player in Chromium (Playwright) on speakers.
+        browser: None (default) = auto-detect (uses local mp3 / mpv when available,
+            switches to Suno's web player in Chromium when needed); True = force
+            browser playback; False = never use browser.
 
     Returns:
         0 on success, non-zero if no matching playable songs were found or playback failed.
