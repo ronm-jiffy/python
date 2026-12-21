@@ -149,6 +149,7 @@ def play_in_browser(cfg: Config, clips: list[Clip], *, headless: bool = True) ->
         browser = pw.chromium.launch(
             headless=headless,
             args=["--autoplay-policy=no-user-gesture-required"],
+            ignore_default_args=["--mute-audio"],
         )
         context = browser.new_context(user_agent=cfg.user_agent)
         if cookies:
@@ -163,17 +164,18 @@ def play_in_browser(cfg: Config, clips: list[Clip], *, headless: bool = True) ->
                 sys.stdout.flush()
 
                 page.goto(url, wait_until="domcontentloaded", timeout=30_000)
-                page.wait_for_timeout(2500)
+                page.wait_for_timeout(3000)
 
-                # Click Play button if audio did not start automatically
+                # Click the main Play button if audio did not start automatically
                 for selector in (
+                    "button[aria-label='Play']:has-text('Play')",
+                    "button[aria-label='Play']",
                     "button[aria-label*='Play' i]",
-                    "button[title*='Play' i]",
                     "button:has-text('Play')",
                 ):
                     btn = page.locator(selector).first
                     try:
-                        if btn.is_visible(timeout=1000):
+                        if btn.is_visible(timeout=1500):
                             btn.click()
                             break
                     except Exception:
@@ -185,15 +187,22 @@ def play_in_browser(cfg: Config, clips: list[Clip], *, headless: bool = True) ->
                 while time.time() < deadline:
                     state = page.evaluate(
                         """() => {
-                            const a = document.querySelector('audio');
-                            if (!a) return null;
-                            return { paused: a.paused, ended: a.ended, t: a.currentTime, d: a.duration || 0 };
+                            const audios = Array.from(document.querySelectorAll('audio'));
+                            const active = audios.find(a => a.duration && a.duration > 1) || audios[0];
+                            const hasPause = !!document.querySelector("button[aria-label='Pause'], button[aria-label*='Pause' i]");
+                            return {
+                                paused: active ? active.paused : !hasPause,
+                                ended: active ? active.ended : false,
+                                t: active ? active.currentTime : 0,
+                                d: active ? (active.duration || 0) : 0,
+                                hasPause,
+                            };
                         }"""
                     )
                     if state:
-                        if not state["paused"] and state["t"] > 0:
+                        if state["hasPause"] or (not state["paused"] and state["t"] > 0):
                             started = True
-                        if started and (state["ended"] or (state["d"] > 0 and state["t"] >= state["d"] - 0.5)):
+                        if started and (state["ended"] or (state["d"] > 1 and state["t"] >= state["d"] - 0.5)):
                             break
                     time.sleep(1.0)
         except KeyboardInterrupt:
