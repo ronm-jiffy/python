@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-SUNO_SYNC_DIR = ROOT / "suno_sync"
+SUNO_SYNC_DIR = ROOT
 if str(SUNO_SYNC_DIR) not in sys.path:
     sys.path.insert(0, str(SUNO_SYNC_DIR))
 
