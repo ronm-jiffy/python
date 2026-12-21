@@ -19,9 +19,9 @@ SUNO_SYNC_DIR = ROOT
 if str(SUNO_SYNC_DIR) not in sys.path:
     sys.path.insert(0, str(SUNO_SYNC_DIR))
 
-from local_run import play_song  # noqa: E402, F401
+from local_run import get_song_duration, play_song  # noqa: E402, F401
 
-__all__ = ["play_song"]
+__all__ = ["play_song", "get_song_duration"]
 
 
 def _cli(argv: list[str] | None = None) -> int:

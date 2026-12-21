@@ -23,6 +23,8 @@ from .suno_client import Clip, SunoClient
 
 WINDOWS_VLC = [Path(r"C:\Program Files\VideoLAN\VLC\vlc.exe"), Path(r"C:\Program Files (x86)\VideoLAN\VLC\vlc.exe")]
 
+last_duration: float | None = None
+
 
 def _key(s: str) -> str:
     s = unicodedata.normalize("NFKD", s)
@@ -230,6 +232,9 @@ def run(
     output_wav: str | Path | None = None,
     browser: bool | None = None,
 ) -> int:
+    global last_duration
+    last_duration = None
+
     if browser is True:
         if output_wav is not None:
             raise ValueError("browser playback does not support output_wav")
@@ -237,6 +242,7 @@ def run(
         if not clips:
             print(f"No song matches '{query}'." if query else "No playable songs found.")
             return 1
+        last_duration = float(clips[0].duration) if clips[0].duration else None
         if list_only:
             for i, c in enumerate(clips, 1):
                 print(f"{i:3}. {c.created_at[:10]}  {_mmss(c.duration):>5}  {c.title}")
@@ -249,6 +255,7 @@ def run(
         if not clips:
             print(f"No song matches '{query}'." if query else "No playable songs found.")
             return 1
+        last_duration = float(clips[0].duration) if clips[0].duration else None
         if list_only:
             for i, c in enumerate(clips, 1):
                 print(f"{i:3}. {c.created_at[:10]}  {_mmss(c.duration):>5}  {c.title}")
@@ -260,6 +267,7 @@ def run(
     if not items:
         print(f"No song matches '{query}'." if query else "No playable songs found.")
         return 1
+    last_duration = float(items[0][2]) if items[0][2] else None
     if list_only:
         for i, (title, created_at, duration, _src) in enumerate(items, 1):
             print(f"{i:3}. {created_at[:10]}  {_mmss(duration):>5}  {title}")

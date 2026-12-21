@@ -48,6 +48,24 @@ def setup_env() -> None:
     _env_initialized = True
 
 
+def get_song_duration(query: str = "") -> float | None:
+    """Return the expected track duration in seconds from local Suno metadata or Suno's API."""
+    setup_env()
+    from app import player
+    from app.config import Config
+    from app.suno_client import SunoClient
+
+    cfg = Config()
+    mode = "first" if query else "newest"
+    local_items = player._local_items(cfg, query, mode)
+    if local_items and local_items[0][2]:
+        return float(local_items[0][2])
+    clips = player.choose(list(SunoClient(cfg).iter_my_clips()), query, mode)
+    if clips and clips[0].duration:
+        return float(clips[0].duration)
+    return None
+
+
 def play_song(
     query: str = "",
     *,
@@ -57,7 +75,8 @@ def play_song(
     list_only: bool = False,
     output_wav: str | Path | None = None,
     browser: bool | None = None,
-) -> int:
+    return_duration: bool = False,
+) -> int | tuple[int, float | None]:
     """Play song(s) from your Suno library on this machine's speakers, or record local songs to WAV.
 
     Args:
@@ -72,9 +91,11 @@ def play_song(
         browser: None (default) = auto-detect (uses local mp3 / mpv when available,
             switches to Suno's web player in Chromium when needed); True = force
             browser playback; False = never use browser.
+        return_duration: When True, returns `(exit_code, expected_duration_seconds)`
+            instead of just `exit_code`.
 
     Returns:
-        0 on success, non-zero if no matching playable songs were found or playback failed.
+        Exit code (`0` on success), or `(exit_code, duration_seconds)` when `return_duration=True`.
     """
     setup_env()
     from app import player
@@ -85,7 +106,10 @@ def play_song(
         if query and mode == "newest":
             mode = "first"
 
-    return player.run(Config(), query, mode, list_only=list_only, output_wav=output_wav, browser=browser)
+    rc = player.run(Config(), query, mode, list_only=list_only, output_wav=output_wav, browser=browser)
+    if return_duration:
+        return rc, player.last_duration
+    return rc
 
 
 def _cli() -> int:
