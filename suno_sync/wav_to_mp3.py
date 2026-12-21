@@ -115,6 +115,33 @@ def trim_wav(
     return dst
 
 
+def _lookup_suno_duration(song_name: str) -> float | None:
+    """Look up a track's exact duration (seconds) from local data/songs or Suno's API."""
+    if not song_name:
+        return None
+    try:
+        if str(ROOT) not in sys.path:
+            sys.path.insert(0, str(ROOT))
+        import local_run
+
+        local_run.setup_env()
+        from app import player
+        from app.config import Config
+        from app.suno_client import SunoClient
+
+        cfg = Config()
+        local_items = player._local_items(cfg, song_name, "first")
+        if local_items and local_items[0][2]:
+            return float(local_items[0][2])
+
+        clips = player.choose(list(SunoClient(cfg).iter_my_clips()), song_name, "first")
+        if clips and clips[0].duration:
+            return float(clips[0].duration)
+    except Exception:
+        return None
+    return None
+
+
 def wav_to_mp3(
     wav_path: str | Path,
     output_mp3: str | Path | None = None,
@@ -124,6 +151,7 @@ def wav_to_mp3(
     trim_silence: bool = False,
     threshold_db: float = -60.0,
     target_duration: float | None = None,
+    song_name: str | None = None,
 ) -> Path:
     """Convert wav_path to MP3 using libmp3lame, optionally trimming silence to exact target_duration."""
     wav_path = Path(wav_path)
@@ -137,8 +165,11 @@ def wav_to_mp3(
         out = Path(output_mp3)
         out.parent.mkdir(parents=True, exist_ok=True)
 
-    if target_duration is None and trim_silence and source_mp3 is not None:
-        target_duration = ffprobe_info(Path(source_mp3))["duration_s"] or None
+    if target_duration is None and trim_silence:
+        if source_mp3 is not None:
+            target_duration = ffprobe_info(Path(source_mp3))["duration_s"] or None
+        if target_duration is None:
+            target_duration = _lookup_suno_duration(song_name or wav_path.stem)
 
     cmd = [
         "ffmpeg",
@@ -266,9 +297,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-o", "--output", help="Output MP3 path (default: data/mp3/<name>.mp3)")
     p.add_argument("-b", "--bitrate", default="320k", help="MP3 bitrate, e.g. 320k, 192k (default: 320k)")
     p.add_argument("--source-mp3", help="Original MP3 to copy ID3 tags (and duration when --trim-silence is set) from")
-    p.add_argument("--trim-silence", action="store_true", help="Dynamically trim leading silence (and match --duration if given)")
+    p.add_argument("--trim-silence", action="store_true", help="Dynamically trim leading silence and match exact Suno track duration")
     p.add_argument("--threshold-db", type=float, default=-60.0, help="Silence threshold in dB (default: -60.0)")
-    p.add_argument("--duration", type=float, default=None, help="Exact target duration in seconds (e.g. from Suno track metadata)")
+    p.add_argument("--duration", type=float, default=None, help="Exact target duration in seconds (default: auto from Suno metadata)")
+    p.add_argument("--song-name", default=None, help="Song title for Suno duration lookup (default: WAV filename)")
     p.add_argument("--compare", help="Original audio file to compare quality against")
     args = p.parse_args(argv)
 
@@ -280,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         trim_silence=args.trim_silence,
         threshold_db=args.threshold_db,
         target_duration=args.duration,
+        song_name=args.song_name,
     )
     print(f"Wrote: {out}  ({ffprobe_info(out)['duration_s']:.3f}s)")
 
