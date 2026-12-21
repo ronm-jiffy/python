@@ -1,9 +1,7 @@
-"""Play your Suno songs on this machine's speakers - play only, nothing is saved.
+"""Play your Suno songs on this machine's speakers, or record them silently to WAV.
 
-Uses the same streaming link the suno.com web player uses (listed with each song in your
-library, so it needs your Suno cookie to find them). The link goes straight to a local
-player program (mpv, ffplay or VLC); no audio file is written. Locked songs play too,
-exactly as they do on suno.com - to keep a song, unlock it on suno.com and run sync.
+Checks downloaded songs in DATA_DIR/songs first (fast, lossless decode from the local mp3),
+and falls back to streaming from suno.com if no local match is found.
 
 Keys while playing (mpv / ffplay): q = next song, Ctrl+C = stop.
 """
@@ -52,6 +50,22 @@ def find_player() -> list[str]:
     raise SystemExit("No player found. Install one:  Linux: sudo apt install mpv   Windows: VLC (videolan.org)")
 
 
+def find_wav_recorder(output_wav: Path) -> list[str]:
+    """Command prefix for mpv to decode audio silently straight to a WAV file."""
+    if shutil.which("mpv"):
+        return [
+            "mpv",
+            "--no-video",
+            "--msg-level=all=error",
+            "--no-resume-playback",
+            "--no-config",
+            "--ao=pcm",
+            "--ao-pcm-waveheader=yes",
+            f"--ao-pcm-file={output_wav}",
+        ]
+    raise SystemExit("mpv is required for WAV recording. Install it: sudo apt install mpv")
+
+
 def _mmss(sec: float | None) -> str:
     sec = int(sec or 0)
     return f"{sec // 60}:{sec % 60:02d}"
@@ -69,25 +83,69 @@ def choose(clips: list[Clip], query: str, mode: str) -> list[Clip]:
     return clips  # mode "all": every match, newest first
 
 
-def run(cfg: Config, query: str = "", mode: str = "newest", list_only: bool = False) -> int:
-    clips = choose(list(SunoClient(cfg).iter_my_clips()), query, mode)
-    if not clips:
+def _local_items(cfg: Config, query: str, mode: str) -> list[tuple[str, str, float | None, str]]:
+    """Return [(title, created_at, duration, mp3_path), ...] from DATA_DIR/songs."""
+    if query:
+        p = Path(query)
+        if p.is_file():
+            return [(p.stem, "", None, str(p))]
+
+    songs_dir = cfg.data_dir / "songs"
+    if not songs_dir.is_dir():
+        return []
+
+    from .library import Library
+
+    songs = Library(songs_dir).songs()
+    if query:
+        q = _key(query)
+        songs = [s for s in songs if q in _key(s.title) or q in _key(s.mp3.stem)]
+    if mode == "random":
+        random.shuffle(songs)
+    elif mode in ("newest", "first") and songs:
+        songs = songs[:1]
+    return [(s.title, s.created_at, s.info.get("duration"), str(s.mp3)) for s in songs]
+
+
+def run(
+    cfg: Config,
+    query: str = "",
+    mode: str = "newest",
+    list_only: bool = False,
+    output_wav: str | Path | None = None,
+) -> int:
+    items = _local_items(cfg, query, mode)
+    if not items:
+        clips = choose(list(SunoClient(cfg).iter_my_clips()), query, mode)
+        items = [(c.title, c.created_at, c.duration, stream_url(c)) for c in clips]
+
+    if not items:
         print(f"No song matches '{query}'." if query else "No playable songs found.")
         return 1
     if list_only:
-        for i, c in enumerate(clips, 1):
-            print(f"{i:3}. {c.created_at[:10]}  {_mmss(c.duration):>5}  {c.title}")
+        for i, (title, created_at, duration, _src) in enumerate(items, 1):
+            print(f"{i:3}. {created_at[:10]}  {_mmss(duration):>5}  {title}")
         return 0
 
+    if output_wav is not None:
+        out = Path(output_wav)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        player = find_wav_recorder(out)
+        title, created_at, duration, src = items[0]
+        print(f"⏺ {title}  ({_mmss(duration)}, {created_at[:10]}) -> {out}")
+        sys.stdout.flush()
+        res = subprocess.run([*player, src], check=False)
+        return res.returncode
+
     player = find_player()
-    total = len(clips)
+    total = len(items)
     if total > 1:
         print(f"Playing {total} songs. q = next song, Ctrl+C = stop.")
     try:
-        for i, c in enumerate(clips, 1):
-            print(f"▶ {c.title}  ({_mmss(c.duration)}, {c.created_at[:10]})" + (f"  [{i}/{total}]" if total > 1 else ""))
+        for i, (title, created_at, duration, src) in enumerate(items, 1):
+            print(f"▶ {title}  ({_mmss(duration)}, {created_at[:10]})" + (f"  [{i}/{total}]" if total > 1 else ""))
             sys.stdout.flush()
-            subprocess.run([*player, stream_url(c)], check=False)
+            subprocess.run([*player, src], check=False)
     except KeyboardInterrupt:
         print("\nStopped.")
     return 0
