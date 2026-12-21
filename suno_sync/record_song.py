@@ -15,6 +15,7 @@ if str(SUNO_SYNC_DIR) not in sys.path:
     sys.path.insert(0, str(SUNO_SYNC_DIR))
 
 from local_run import play_song  # noqa: E402
+from wav_to_mp3 import wav_to_mp3  # noqa: E402
 
 OUTPUT_DIR = ROOT / "data" / "wav"
 
@@ -38,11 +39,12 @@ def _capture_source() -> str:
     return "default"
 
 
-def record_song(song_name: str) -> Path:
+def record_song(song_name: str, *, browser: bool | None = None) -> Path:
     """Play song_name on the sound card and record that output to data/wav/<song_name>.wav.
 
     The audio is captured directly from the sound card (PulseAudio/PipeWire
-    monitor source) via ffmpeg, not decoded by mpv. Returns the WAV path.
+    monitor source) via ffmpeg, not decoded by mpv. Pass browser=True to play it
+    through Suno's web player. Returns the WAV path.
     """
     if not shutil.which("ffmpeg"):
         raise RuntimeError("ffmpeg is required to capture the sound card")
@@ -63,7 +65,7 @@ def record_song(song_name: str) -> Path:
         time.sleep(0.5)  # let ffmpeg attach before playback starts
         if recorder.poll() is not None:
             raise RuntimeError("Could not open the capture source; set RECORD_SOURCE")
-        rc = play_song(song_name)  # normal playback through the speakers
+        rc = play_song(song_name, browser=browser)  # normal playback through the speakers
         time.sleep(0.5)  # catch trailing audio buffer
     finally:
         if recorder.poll() is None:
@@ -76,6 +78,12 @@ def record_song(song_name: str) -> Path:
     if rc != 0 or not output_wav.is_file():
         raise RuntimeError(f"Failed to record '{song_name}' (exit code {rc})")
     return output_wav
+
+
+def record_song_mp3(song_name: str, mp3: Path, duration: float | None = None) -> Path:
+    """Record song_name via the browser player, then convert to `mp3` using Suno's duration."""
+    wav = record_song(song_name, browser=True)
+    return wav_to_mp3(wav, mp3, trim_silence=True, target_duration=duration, song_name=song_name)
 
 
 if __name__ == "__main__":

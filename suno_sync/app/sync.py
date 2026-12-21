@@ -90,10 +90,9 @@ class Syncer:
                          clip.title, clip.id, clip.status or "?")
                 continue
             if not clip.download_unlocked:
-                # Not counted as a failure; picked up automatically once unlocked on suno.com.
-                log.debug("Skipping '%s' (%s): download locked in Suno", clip.title, clip.id)
+                # Can't be downloaded; process() records it from the sound card instead.
+                log.info("'%s' (%s): download locked in Suno - will record it", clip.title, clip.id)
                 self.locked_skipped += 1
-                continue
             yield clip
 
     # ----------------------------------------------------------------- run
@@ -108,9 +107,28 @@ class Syncer:
             except Exception:
                 failed += 1
                 log.exception("Failed to sync '%s' (%s)", clip.title, clip.id)
-        log.info("Sync finished: %d new, %d failed, %d skipped (download locked in Suno - unlock on suno.com to sync)",
+        log.info("Sync finished: %d new, %d failed, %d of the new songs were download-locked (recorded instead)",
                  done, failed, self.locked_skipped)
         return failed
+
+    def sync_song(self, name: str) -> int:
+        """Run the full process for the first Suno song whose title matches `name` (even if already synced)."""
+        from .player import _key
+
+        want = _key(name)
+        for clip in self.suno.iter_my_clips():
+            if clip.is_trashed or not clip.is_final or want not in _key(clip.title):
+                continue
+            log.info("Single-song sync: '%s' [%s]%s", clip.title, clip.id,
+                     "" if clip.download_unlocked else " (download locked - will record)")
+            try:
+                self.process(clip)
+            except Exception:
+                log.exception("Failed to sync '%s' (%s)", clip.title, clip.id)
+                return 1
+            return 0
+        log.error("No finished song matches '%s'", name)
+        return 1
 
     def baseline(self) -> int:
         """Mark every existing creation as synced without downloading (so only future songs are 'new')."""
@@ -146,8 +164,12 @@ class Syncer:
             if source is not None:
                 if source.resolve() != mp3.resolve():
                     shutil.copyfile(source, mp3)
-            else:
+            elif clip.download_unlocked:
                 mp3.write_bytes(self.suno.download(self.suno.download_url(clip)))
+            else:
+                from record_song import record_song_mp3  # needs ffmpeg + a sound card + Playwright
+
+                record_song_mp3(clip.title, mp3, clip.duration)
 
             cover = None
             jpg = out_dir / f"{base}.jpg"

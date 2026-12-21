@@ -1,7 +1,7 @@
 """Entry point.
 
     python -m app run          # loop forever, sync every INTERVAL_MINUTES (default for Docker)
-    python -m app sync         # one sync pass, then exit
+    python -m app sync [--song NAME]   # one sync pass (or just one song), then exit
     python -m app check        # verify Suno login and list the newest songs
     python -m app dump-feed    # save raw feed JSON to /data/feed_page0.json (for debugging API changes)
     python -m app baseline     # mark all existing songs as synced -> only future songs get downloaded
@@ -66,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="suno-sync")
     sub = p.add_subparsers(dest="cmd")
     sub.add_parser("run")
-    sub.add_parser("sync")
+    sy = sub.add_parser("sync")
+    sy.add_argument("--song", help="sync only the first song whose title matches (full process, even if already synced)")
     sub.add_parser("check")
     sub.add_parser("dump-feed")
     sub.add_parser("baseline")
@@ -164,6 +165,8 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "sync":
         s = Syncer(cfg)
         try:
+            if args.song:
+                return s.sync_song(args.song)
             return 1 if s.run_once() else 0
         finally:
             s.close()
