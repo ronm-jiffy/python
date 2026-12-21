@@ -56,8 +56,9 @@ def play_song(
     all_songs: bool = False,
     list_only: bool = False,
     output_wav: str | Path | None = None,
+    browser: bool = False,
 ) -> int:
-    """Play song(s) from your Suno library on this machine's speakers, or record to WAV.
+    """Play song(s) from your Suno library on this machine's speakers, or record local songs to WAV.
 
     Args:
         query: Words from the song title to match (empty = newest song).
@@ -66,8 +67,9 @@ def play_song(
         random: Shuffle and play all matching songs.
         all_songs: Play all matching songs, newest first.
         list_only: Print matching songs without playing them.
-        output_wav: Optional path to write the decoded audio silently to a WAV file
+        output_wav: Optional path to write decoded local audio silently to a WAV file
             via mpv (--ao=pcm) instead of playing through speakers.
+        browser: Play via Suno's web player in Chromium (Playwright) on speakers.
 
     Returns:
         0 on success, non-zero if no matching playable songs were found or playback failed.
@@ -81,7 +83,7 @@ def play_song(
         if query and mode == "newest":
             mode = "first"
 
-    return player.run(Config(), query, mode, list_only=list_only, output_wav=output_wav)
+    return player.run(Config(), query, mode, list_only=list_only, output_wav=output_wav, browser=browser)
 
 
 def _cli() -> int:

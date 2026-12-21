@@ -1,7 +1,9 @@
-"""Play your Suno songs on this machine's speakers, or record them silently to WAV.
+"""Play your Suno songs on this machine's speakers, or record local songs silently to WAV.
 
 Checks downloaded songs in DATA_DIR/songs first (fast, lossless decode from the local mp3),
 and falls back to streaming from suno.com if no local match is found.
+With browser=True (--browser), opens https://suno.com/song/<id> in Chromium via Playwright
+to play directly through Suno's official web player on this machine's speakers.
 
 Keys while playing (mpv / ffplay): q = next song, Ctrl+C = stop.
 """
@@ -12,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import unicodedata
 from pathlib import Path
 
@@ -107,13 +110,120 @@ def _local_items(cfg: Config, query: str, mode: str) -> list[tuple[str, str, flo
     return [(s.title, s.created_at, s.info.get("duration"), str(s.mp3)) for s in songs]
 
 
+def _parse_cookie_header(cookie_header: str) -> list[dict]:
+    cookies = []
+    for part in cookie_header.split(";"):
+        part = part.strip()
+        if "=" not in part:
+            continue
+        name, value = part.split("=", 1)
+        name = name.strip()
+        if not name:
+            continue
+        cookies.append(
+            {
+                "name": name,
+                "value": value.strip(),
+                "domain": ".suno.com",
+                "path": "/",
+                "secure": True,
+            }
+        )
+    return cookies
+
+
+def play_in_browser(cfg: Config, clips: list[Clip], *, headless: bool = True) -> int:
+    """Play Suno clips on this machine's speakers via Suno's web player in Chromium."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise SystemExit(
+            "Playwright is not installed. Run: pip install playwright && playwright install chromium"
+        )
+
+    cookie_header = cfg.load_cookie()
+    cookies = _parse_cookie_header(cookie_header) if cookie_header else []
+    total = len(clips)
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(
+            headless=headless,
+            args=["--autoplay-policy=no-user-gesture-required"],
+        )
+        context = browser.new_context(user_agent=cfg.user_agent)
+        if cookies:
+            context.add_cookies(cookies)
+        page = context.new_page()
+
+        try:
+            for i, c in enumerate(clips, 1):
+                url = f"https://suno.com/song/{c.id}"
+                suffix = f"  [{i}/{total}]" if total > 1 else ""
+                print(f"▶ [browser] {c.title}  ({_mmss(c.duration)}, {c.created_at[:10]}){suffix}  {url}")
+                sys.stdout.flush()
+
+                page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+                page.wait_for_timeout(2500)
+
+                # Click Play button if audio did not start automatically
+                for selector in (
+                    "button[aria-label*='Play' i]",
+                    "button[title*='Play' i]",
+                    "button:has-text('Play')",
+                ):
+                    btn = page.locator(selector).first
+                    try:
+                        if btn.is_visible(timeout=1000):
+                            btn.click()
+                            break
+                    except Exception:
+                        pass
+
+                duration = float(c.duration or 180)
+                deadline = time.time() + duration + 10.0
+                started = False
+                while time.time() < deadline:
+                    state = page.evaluate(
+                        """() => {
+                            const a = document.querySelector('audio');
+                            if (!a) return null;
+                            return { paused: a.paused, ended: a.ended, t: a.currentTime, d: a.duration || 0 };
+                        }"""
+                    )
+                    if state:
+                        if not state["paused"] and state["t"] > 0:
+                            started = True
+                        if started and (state["ended"] or (state["d"] > 0 and state["t"] >= state["d"] - 0.5)):
+                            break
+                    time.sleep(1.0)
+        except KeyboardInterrupt:
+            print("\nStopped.")
+        finally:
+            browser.close()
+    return 0
+
+
 def run(
     cfg: Config,
     query: str = "",
     mode: str = "newest",
     list_only: bool = False,
     output_wav: str | Path | None = None,
+    browser: bool = False,
 ) -> int:
+    if browser:
+        if output_wav is not None:
+            raise ValueError("browser playback does not support output_wav")
+        clips = choose(list(SunoClient(cfg).iter_my_clips()), query, mode)
+        if not clips:
+            print(f"No song matches '{query}'." if query else "No playable songs found.")
+            return 1
+        if list_only:
+            for i, c in enumerate(clips, 1):
+                print(f"{i:3}. {c.created_at[:10]}  {_mmss(c.duration):>5}  {c.title}")
+            return 0
+        return play_in_browser(cfg, clips)
+
     items = _local_items(cfg, query, mode)
     if not items:
         clips = choose(list(SunoClient(cfg).iter_my_clips()), query, mode)

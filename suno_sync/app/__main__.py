@@ -82,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--random", action="store_true", help="all matching songs, shuffled")
     g.add_argument("--all", action="store_true", help="all matching songs, newest first")
     pl.add_argument("--list", action="store_true", help="only list matching songs")
+    pl.add_argument("--browser", action="store_true", help="play via Suno's web player in Chromium (Playwright)")
     sub.add_parser("serve")
     a = sub.add_parser("auth-drive")
     a.add_argument("--manual", action="store_true", help="paste-the-redirect-URL flow for headless servers")
@@ -127,7 +128,7 @@ def main(argv: list[str] | None = None) -> int:
         mode = "random" if args.random else "all" if (args.all or args.list) else "newest"
         if args.query and mode == "newest":
             mode = "first"
-        return player.run(cfg, " ".join(args.query), mode, list_only=args.list)
+        return player.run(cfg, " ".join(args.query), mode, list_only=args.list, browser=args.browser)
 
     if cmd == "phone-page":
         from .phone_page import build
