@@ -38,19 +38,7 @@ jobs:
         env:
           API_KEY: ${{ vars.SUNO_PLAYER_GDRIVE_API_KEY }}
           ALLOW_DOWNLOAD: ${{ vars.SUNO_PLAYER_ALLOW_DOWNLOAD }}
-        run: |
-          mkdir -p _site
-          cp suno_sync/web/static-player.html _site/index.html
-          cp suno_sync/web/player.css suno_sync/web/player.js suno_sync/web/privacy.html _site/
-          # Private, password-encrypted "My songs" page (built by update_phone_page.bat)
-          if [ -f suno_sync/web/songs.html ]; then cp suno_sync/web/songs.html _site/songs.html; fi
-          python3 - <<'EOF'
-          import json, os
-          cfg = {"apiKey": os.environ.get("API_KEY", ""),
-                 "allowDownload": os.environ.get("ALLOW_DOWNLOAD", "").lower() == "true"}
-          open("_site/config.js", "w").write("window.SUNO_PLAYER_CONFIG = " + json.dumps(cfg) + ";\n")
-          EOF
-          touch _site/.nojekyll
+        run: python3 suno_sync/web/build_pages.py _site
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

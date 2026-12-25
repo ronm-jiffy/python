@@ -7,17 +7,19 @@ from datetime import datetime
 import os
 import time
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 # --- Configuration ---
 # Set to a string like 'my_listings.json' to read from a file.
 # Leave as None or an empty string '' to read from the clipboard.
-INPUT_FILE_PATH = r"C:\Python\markerplace_scraper\test_listing.json"
+INPUT_FILE_PATH = os.path.join(BASE_DIR, "test_listing.json")
 
 # --- NEW: Configure the base directory for downloaded images ---
 # Set this to the path where you want the 'downloaded_listing_images' folder to be created.
 # Example for Windows: r'C:\Users\YourUser\Documents\FB_Scanner_Images'
 # Example for macOS/Linux: '/Users/YourUser/Documents/FB_Scanner_Images'
 # If None, a 'downloaded_listing_images' folder will be created in the script's directory.
-DOWNLOADED_IMAGES_BASE_DIR = r"C:\Python\markerplace_scraper\downloaded_images"
+DOWNLOADED_IMAGES_BASE_DIR = os.path.join(BASE_DIR, "downloaded_images")
 
 # The actual directory where images will be saved, created within the base dir
 IMAGES_SAVE_DIR_NAME = 'downloaded_listing_images'
