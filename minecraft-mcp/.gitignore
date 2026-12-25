@@ -1,0 +1,20 @@
+# Local secrets
+.env
+
+# Self-contained local runtimes
+.venv/
+.runtime/
+bot_mcp/yuniko/node_modules/
+bot_mcp/companion/node_modules/
+
+# Python caches
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# Server runtime data & backups
+data/
+backups/
+server/data/
+server/backups/

@@ -1,0 +1,64 @@
+services:
+  minecraft:
+    image: itzg/minecraft-server:latest
+    container_name: minecraft-server
+    restart: unless-stopped
+    tty: true
+    stdin_open: true
+    ports:
+      # Java & BatyahBot bound strictly to home LAN IPv4
+      - "${MINECRAFT_HOST:-10.0.1.238}:${MINECRAFT_PORT:-25565}:25565/tcp"
+      # Bedrock Geyser on loopback — exposed to PS5 via phantom LAN broadcaster on 19132/udp
+      - "127.0.0.1:19134:19132/udp"
+      # RCON bound strictly to loopback — accessed encrypted over Ed25519 SSH only
+      - "127.0.0.1:${MINECRAFT_RCON_PORT:-25575}:25575/tcp"
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      EULA: "TRUE"
+      TYPE: "PAPER"
+      VERSION: "${MINECRAFT_VERSION:-LATEST}"
+      INIT_MEMORY: "${MINECRAFT_INIT_MEMORY:-2G}"
+      MAX_MEMORY: "${MINECRAFT_MAX_MEMORY:-4G}"
+      USE_AIKAR_FLAGS: "TRUE"
+      VIEW_DISTANCE: "8"
+      SIMULATION_DISTANCE: "6"
+      ONLINE_MODE: "FALSE"
+      ENABLE_COMMAND_BLOCK: "FALSE"
+      DIFFICULTY: "${MINECRAFT_DIFFICULTY:-normal}"
+      MODE: "${MINECRAFT_MODE:-survival}"
+      LEVEL: "${MINECRAFT_LEVEL:-world}"
+      SEED: "${MINECRAFT_SEED:-}"
+      LEVEL_TYPE: "${MINECRAFT_LEVEL_TYPE:-minecraft:normal}"
+      MOTD: "${MINECRAFT_MOTD:-Local AI Minecraft Server}"
+      ENABLE_RCON: "TRUE"
+      RCON_PORT: "25575"
+      RCON_PASSWORD: "${MINECRAFT_RCON_PASSWORD}"
+      # Official latest Geyser + Floodgate builds for PS5 Bedrock compatibility
+      PLUGINS: |
+        https://download.geysermc.org/v2/projects/geyser/versions/latest/builds/latest/downloads/spigot
+        https://download.geysermc.org/v2/projects/floodgate/versions/latest/builds/latest/downloads/spigot
+      # Protocol bridges so BatyahBot (Mineflayer) and newer/older Java clients connect cleanly
+      MODRINTH_PROJECTS: |
+        viaversion
+        viabackwards
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD", "mc-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 90s
+
+  phantom:
+    build: ./phantom
+    container_name: minecraft-phantom
+    restart: unless-stopped
+    network_mode: host
+    depends_on:
+      - minecraft
+    command: ["-server", "127.0.0.1:19134"]
+    security_opt:
+      - no-new-privileges:true

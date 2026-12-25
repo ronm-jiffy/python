@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "minecraft-rcon": {
+      "command": "C:\\Python\\minecraft-mcp\\.venv\\Scripts\\python.exe",
+      "args": [
+        "-m",
+        "minecraft_mcp.server"
+      ]
+    },
+    "minecraft-bot": {
+      "command": "C:\\Python\\minecraft-mcp\\.runtime\\node\\node.exe",
+      "args": [
+        "C:\\Python\\minecraft-mcp\\bot_mcp\\launcher.mjs"
+      ]
+    }
+  }
+}

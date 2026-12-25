@@ -1,0 +1,8 @@
+{
+  "name": "minecraft-bot-companion",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Option B reserved package for autonomous Survival companion BatyahBot (guard, auto-eat, shelter)",
+  "dependencies": {}
+}

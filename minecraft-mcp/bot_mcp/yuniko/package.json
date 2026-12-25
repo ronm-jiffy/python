@@ -1,0 +1,9 @@
+{
+  "name": "minecraft-bot-yuniko",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Option A isolated dependency wrapper for github:yuniko-software/minecraft-mcp-server",
+  "dependencies": {
+    "minecraft-mcp-server": "github:yuniko-software/minecraft-mcp-server"
+  }
+}
