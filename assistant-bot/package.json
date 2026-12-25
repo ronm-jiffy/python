@@ -1,0 +1,17 @@
+{
+  "name": "assistant-bot",
+  "version": "1.0.0",
+  "description": "Personal & family shared Telegram AI assistant powered by Gemini",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0",
+    "dotenv": "^16.4.7",
+    "google-auth-library": "^9.15.1",
+    "grammy": "^1.35.0"
+  }
+}

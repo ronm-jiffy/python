@@ -1,0 +1,781 @@
+import "dotenv/config";
+import { Bot } from "grammy";
+import {
+  addNote,
+  appendHistory,
+  deleteNoteByIndex,
+  getGlobalUsage,
+  loadChatState,
+  recordRateLimit,
+  recordUsage,
+  saveChatState,
+  saveKnowledgeFile,
+} from "./storage.js";
+import {
+  askGemini,
+  getActiveModel,
+  MODEL_PRESETS,
+  resolveModelInput,
+  summarizeWhatsAppMessages,
+} from "./gemini.js";
+import {
+  addWatchedGroupsToChat,
+  ensureChatWhatsAppConfig,
+  ensureWahaSessionStarted,
+  fetchNewMessagesForWatchedGroups,
+  getLastListedGroupByIndex,
+  getWahaSessionStatus,
+  listWhatsAppGroups,
+  markDigestCheckpoint,
+  removeWatchedGroupByIndex,
+} from "./whatsapp.js";
+import {
+  cancelChatReminderByIndex,
+  formatLocalDateTime,
+  listChatReminders,
+  startReminderLoop,
+} from "./reminders.js";
+import {
+  extractSpreadsheetId,
+  getServiceAccountEmail,
+  getSpreadsheetInfo,
+  isSheetsConfigured,
+} from "./sheets.js";
+
+const token = process.env.TELEGRAM_BOT_TOKEN;
+if (!token) {
+  console.error("Error: TELEGRAM_BOT_TOKEN is missing in .env");
+  process.exit(1);
+}
+
+const maxHistory = Number(process.env.MAX_HISTORY_MESSAGES || 40);
+const dailyRequestLimit = Number(process.env.DAILY_REQUEST_LIMIT || 250);
+const dailyTokenLimit = Number(process.env.DAILY_TOKEN_LIMIT || 1000000);
+const allowedUserIds = new Set(
+  (process.env.ALLOWED_USER_IDS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+);
+
+const bot = new Bot(token);
+
+function getSenderName(ctx) {
+  const from = ctx.from;
+  if (!from) return "משתמש";
+  return [from.first_name, from.last_name].filter(Boolean).join(" ") || from.username || "משתמש";
+}
+
+function getChatTitle(ctx) {
+  if (ctx.chat?.type === "private") {
+    return `פרטי - ${getSenderName(ctx)}`;
+  }
+  return ctx.chat?.title || "קבוצה";
+}
+
+function isAllowed(ctx) {
+  if (allowedUserIds.size === 0) return true;
+  const userId = ctx.from?.id ? String(ctx.from.id) : "";
+  return allowedUserIds.has(userId);
+}
+
+async function withLiveStatus(ctx, initialText, fn) {
+  let statusMsg = null;
+  try {
+    statusMsg = await ctx.reply(initialText);
+  } catch {
+    // ignore if status message fails
+  }
+
+  const sendTyping = () => {
+    ctx.replyWithChatAction("typing").catch(() => {});
+  };
+  sendTyping();
+  const typingTimer = setInterval(sendTyping, 4000);
+
+  try {
+    return await fn();
+  } finally {
+    clearInterval(typingTimer);
+    if (statusMsg) {
+      ctx.api.deleteMessage(ctx.chat.id, statusMsg.message_id).catch(() => {});
+    }
+  }
+}
+
+async function sendLongReply(ctx, text) {
+  const MAX_LEN = 4000;
+  if (text.length <= MAX_LEN) {
+    await ctx.reply(text);
+    return;
+  }
+
+  let remaining = text;
+  while (remaining.length > 0) {
+    if (remaining.length <= MAX_LEN) {
+      await ctx.reply(remaining);
+      break;
+    }
+    let splitAt = remaining.lastIndexOf("\n", MAX_LEN);
+    if (splitAt < MAX_LEN * 0.5) {
+      splitAt = MAX_LEN;
+    }
+    await ctx.reply(remaining.slice(0, splitAt).trim());
+    remaining = remaining.slice(splitAt).trim();
+  }
+}
+
+async function downloadTelegramFile(ctx, fileId) {
+  const file = await ctx.api.getFile(fileId);
+  const url = `https://api.telegram.org/file/bot${token}/${file.file_path}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to download file from Telegram (${res.status})`);
+  }
+  const arrayBuffer = await res.arrayBuffer();
+  return Buffer.from(arrayBuffer);
+}
+
+// Always allow /id so users can discover their IDs without exposing server paths
+bot.command("id", async (ctx) => {
+  const userId = ctx.from?.id;
+  const chatId = ctx.chat?.id;
+  await ctx.reply(`User ID: ${userId}\nChat ID: ${chatId}`);
+});
+
+// Auth guard for everything else
+bot.use(async (ctx, next) => {
+  if (!isAllowed(ctx)) {
+    return;
+  }
+  await next();
+});
+
+bot.command(["start", "help"], async (ctx) => {
+  await ctx.reply(
+    [
+      "היי! אני הסוכן המשותף שלכם (מופעל ע״י Gemini).",
+      "",
+      "פקודות שימושיות:",
+      "• /topic <נושא> – הגדרת נושא הקבוצה (למשל: /topic טיול לפראג באפריל)",
+      "• /model [שם] – הצגת המודל הפעיל או החלפת מודל (helium / flash / flash36 / lite / neon / carbon)",
+      "• /search on|off – הפעלת/כיבוי חיפוש גוגל (דורש Billing ב-AI Studio)",
+      "• /status – סטטוס הקבוצה וכמות טוקנים (היום, סה״כ, הודעה אחרונה)",
+      "• /mode all – אענה על כל הודעה בקבוצה",
+      "• /mode mention – אענה רק כשמתייגים אותי או מגיבים להודעה שלי (ברירת מחדל)",
+      "• /save <מידע> – שמירת פרט קבוע בזיכרון הקבוצה (טיסה, מלון, משימה)",
+      "• /notes – הצגת כל הפרטים השמורים בקבוצה",
+      "• /delnote <מספר> – מחיקת פרט שמור",
+      "• /reminders – הצגת כל התזכורות המתוזמנות בקבוצה",
+      "• /delreminder <מספר> – ביטול תזכורת",
+      "• /wa – סטטוס וואטסאפ וקבוצות במעקב",
+      "• /wa_groups – רשימת קבוצות הוואטסאפ לבחירה",
+      "• /wa_watch <מספר> [על מי] – הוספת קבוצת וואטסאפ למעקב",
+      "• /wa_summary [שעות] – סיכום דברים חשובים מהוואטסאפ מאז הפעם האחרונה",
+      "• /sheet [קישור] – חיבור/הצגת קובץ Google Sheets של הקבוצה",
+      "• /reset – איפוס היסטוריית הצ'אט (בלי למחוק הערות וקבצים שמורים)",
+      "• /id – הצגת מזהי המשתמש והקבוצה",
+      "",
+      "טיפ: אפשר לשלוח לקבוצה קבצי .txt / .md, קבצי PDF, תמונות, הודעות קוליות או לינקים! הבוט יודע גם לחפש ברשת, לקרוא לינקים ולשמור הערות בעצמו כשתבקשו.",
+    ].join("\n")
+  );
+});
+
+bot.command("topic", async (ctx) => {
+  const topic = ctx.match?.trim();
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+
+  if (!topic) {
+    await ctx.reply(
+      state.topic
+        ? `הנושא הנוכחי של הקבוצה:\n${state.topic}`
+        : "עדיין לא הוגדר נושא לקבוצה. כתבו למשל:\n/topic טיול לפראג באפריל"
+    );
+    return;
+  }
+
+  state.topic = topic;
+  saveChatState(state);
+  await ctx.reply(`עודכן נושא הקבוצה:\n${topic}`);
+});
+
+bot.command("mode", async (ctx) => {
+  const modeArg = (ctx.match || "").trim().toLowerCase();
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+
+  if (modeArg !== "all" && modeArg !== "mention") {
+    await ctx.reply(
+      `מצב נוכחי: ${state.mode}\nלשינוי כתבו:\n/mode all (עונה על הכל)\n/mode mention (עונה רק בתיוג או Reply)`
+    );
+    return;
+  }
+
+  state.mode = modeArg;
+  saveChatState(state);
+  await ctx.reply(
+    modeArg === "all"
+      ? "מעולה – מעכשיו אענה על כל הודעה בקבוצה הזו."
+      : "מעולה – מעכשיו אקשיב ברקע ואענה רק כשמתייגים אותי או מגיבים להודעה שלי."
+  );
+});
+
+bot.command("save", async (ctx) => {
+  const text = ctx.match?.trim();
+  if (!text) {
+    await ctx.reply("כתבו מה לשמור, למשל:\n/save טיסה הלוך לפראג ב-12.4 בשעה 08:30");
+    return;
+  }
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  addNote(state, text, getSenderName(ctx));
+  await ctx.reply(`נשמר בזיכרון הקבוע של הקבוצה (${state.notes.length} פריטים).`);
+});
+
+bot.command("notes", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  if (state.notes.length === 0) {
+    await ctx.reply("אין עדיין פרטים שמורים בקבוצה הזו. אפשר להוסיף עם /save");
+    return;
+  }
+  const list = state.notes
+    .map((n, i) => `${i + 1}. ${n.text}${n.author ? ` (${n.author})` : ""}`)
+    .join("\n");
+  await sendLongReply(ctx, `פרטים שמורים בקבוצה:\n\n${list}`);
+});
+
+bot.command("delnote", async (ctx) => {
+  const num = Number((ctx.match || "").trim());
+  if (!Number.isInteger(num) || num < 1) {
+    await ctx.reply("כתבו מספר פריט למחיקה, למשל: /delnote 1");
+    return;
+  }
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const removed = deleteNoteByIndex(state, num);
+  if (!removed) {
+    await ctx.reply("לא נמצא פריט עם המספר הזה.");
+    return;
+  }
+  await ctx.reply(`נמחק: ${removed.text}`);
+});
+
+bot.command("reminders", async (ctx) => {
+  const items = listChatReminders(ctx.chat.id);
+  if (items.length === 0) {
+    await ctx.reply(
+      "אין כרגע תזכורות מתוזמנות לקבוצה הזו.\nאפשר פשוט לכתוב לי למשל: \"תזכיר לנו מחר ב-19:00 לעשות צ'ק-אין\"."
+    );
+    return;
+  }
+  const list = items
+    .map((r, i) => `${i + 1}. ⏰ ${formatLocalDateTime(r.dueAtIso)} — ${r.text}`)
+    .join("\n");
+  await sendLongReply(
+    ctx,
+    `תזכורות פתוחות בקבוצה:\n\n${list}\n\nלביטול תזכורת: /delreminder <מספר>`
+  );
+});
+
+bot.command("delreminder", async (ctx) => {
+  const num = Number((ctx.match || "").trim());
+  if (!Number.isInteger(num) || num < 1) {
+    await ctx.reply("כתבו מספר תזכורת לביטול, למשל: /delreminder 1");
+    return;
+  }
+  const removed = cancelChatReminderByIndex(ctx.chat.id, num);
+  if (!removed) {
+    await ctx.reply("לא נמצאה תזכורת עם המספר הזה.");
+    return;
+  }
+  await ctx.reply(
+    `בוטלה התזכורת (${formatLocalDateTime(removed.dueAtIso)}): ${removed.text}`
+  );
+});
+
+bot.command("wa", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const status = await getWahaSessionStatus();
+  const cfg = ensureChatWhatsAppConfig(state);
+  const lastDigestStr = cfg.lastDigestTimestamp
+    ? formatLocalDateTime(new Date(cfg.lastDigestTimestamp * 1000).toISOString())
+    : "עדיין לא הופק סיכום (ברירת מחדל: 24 שעות אחרונות)";
+
+  const watchedList =
+    cfg.watchedGroups.length > 0
+      ? cfg.watchedGroups
+          .map(
+            (g, i) =>
+              `${i + 1}. ${g.name}${g.about ? ` (בנוגע ל: ${g.about})` : ""}`
+          )
+          .join("\n")
+      : "(אין עדיין קבוצות במעקב בצ'אט הזה)";
+
+  await sendLongReply(
+    ctx,
+    [
+      `📱 סטטוס WhatsApp (קריאה בלבד): ${status.status}`,
+      status.error ? `שגיאה: ${status.error}` : "",
+      `🕒 סיכום אחרון בצ'אט הזה: ${lastDigestStr}`,
+      "",
+      "👀 קבוצות במעקב בצ'אט הזה:",
+      watchedList,
+      "",
+      "טיפ: אפשר גם פשוט לבקש בשפה טבעית! למשל:",
+      "• \"תמצא את כל הקבוצות שקשורות לכיתה ב1 או ד2 או יקינטון ותוסיף למעקב\"",
+      "• \"באילו קבוצות פעילות מהשבוע האחרון הופיע השם צבר?\"",
+    ]
+      .filter(Boolean)
+      .join("\n")
+  );
+});
+
+bot.command("wa_start", async (ctx) => {
+  try {
+    const res = await ensureWahaSessionStarted();
+    await ctx.reply(
+      `חיבור WhatsApp במצב: ${res.status || "STARTED"}\nלסריקת QR היכנסו מהמחשב הביתי ל:\nhttp://10.0.1.238:3000/dashboard`
+    );
+  } catch (err) {
+    await ctx.reply(`שגיאה בהפעלת WhatsApp: ${err.message}`);
+  }
+});
+
+bot.command("wa_groups", async (ctx) => {
+  try {
+    const groups = await listWhatsAppGroups(ctx.chat.id);
+    if (groups.length === 0) {
+      await ctx.reply(
+        "לא נמצאו קבוצות וואטסאפ עדיין. ודאו שהסריקה של ה-QR הושלמה (בדיקה עם /wa) והמתינו כדקה לסנכרון."
+      );
+      return;
+    }
+    const list = groups
+      .slice(0, 60)
+      .map((g, i) => `${i + 1}. ${g.name}`)
+      .join("\n");
+    await sendLongReply(
+      ctx,
+      `קבוצות הוואטסאפ שלך (לפי פעילות אחרונה):\n\n${list}\n\nלהוספת קבוצה למעקב כתבו למשל:\n/wa_watch 1 הגן של נועה`
+    );
+  } catch (err) {
+    await ctx.reply(`שגיאה בטעינת קבוצות וואטסאפ: ${err.message}`);
+  }
+});
+
+bot.command("wa_watch", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const arg = (ctx.match || "").trim();
+  const match = arg.match(/^(\d+)(?:\s+([\s\S]+))?$/);
+  if (!match) {
+    await ctx.reply(
+      "שימוש: /wa_watch <מספר מהרשימה> [על מי הקבוצה]\nלמשל: /wa_watch 3 הגן של נועה"
+    );
+    return;
+  }
+  const num = Number(match[1]);
+  const about = (match[2] || "").trim();
+  const group = getLastListedGroupByIndex(ctx.chat.id, num);
+  if (!group) {
+    await ctx.reply("לא נמצאה קבוצה במספר הזה. הריצו קודם /wa_groups.");
+    return;
+  }
+  addWatchedGroupsToChat(state, [{ id: group.id, name: group.name, about }]);
+  await ctx.reply(
+    `✅ הקבוצה "${group.name}" נוספה למעקב בצ'אט הזה${about ? ` (בנוגע ל: ${about})` : ""}.`
+  );
+});
+
+bot.command("wa_unwatch", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const num = Number((ctx.match || "").trim());
+  if (!Number.isInteger(num) || num < 1) {
+    await ctx.reply("שימוש: /wa_unwatch <מספר מרשימת /wa>");
+    return;
+  }
+  const removed = removeWatchedGroupByIndex(state, num);
+  if (!removed) {
+    await ctx.reply("לא נמצאה קבוצה במעקב במספר הזה.");
+    return;
+  }
+  await ctx.reply(`הוסרה מהמעקב בצ'אט הזה: ${removed.name}`);
+});
+
+bot.command("wa_summary", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const hoursArg = (ctx.match || "").trim().replace(/h$/i, "");
+  const hoursOverride = hoursArg ? Number(hoursArg) : null;
+
+  if (hoursArg && (!Number.isFinite(hoursOverride) || hoursOverride <= 0)) {
+    await ctx.reply("שימוש: /wa_summary (מאז הפעם האחרונה) או /wa_summary 24 (24 שעות אחרונות)");
+    return;
+  }
+
+  try {
+    const payload = await withLiveStatus(
+      ctx,
+      "⏳ סורק הודעות חדשות מקבוצות הוואטסאפ ומכין סיכום...",
+      async () => {
+        const fetched = await fetchNewMessagesForWatchedGroups(state, hoursOverride);
+        if (!fetched.ok || fetched.totalMessages === 0) {
+          return { fetched, summary: null };
+        }
+        const summary = await summarizeWhatsAppMessages(state, fetched);
+        return { fetched, summary };
+      }
+    );
+
+    if (!payload.fetched.ok) {
+      await ctx.reply(
+        "עדיין לא נבחרו קבוצות וואטסאפ למעקב בצ'אט הזה.\nאפשר פשוט לבקש ממני בשפה טבעית (למשל \"תמצא את כל הקבוצות שקשורות ל... ותוסיף למעקב\") או להריץ /wa_groups."
+      );
+      return;
+    }
+
+    if (payload.fetched.totalMessages === 0) {
+      if (!hoursOverride) {
+        markDigestCheckpoint(state, payload.fetched.nowUnixSec);
+      }
+      await ctx.reply(
+        `אין הודעות חדשות בקבוצות שבמעקב מאז ${payload.fetched.sinceLocal}.`
+      );
+      return;
+    }
+
+    recordUsage(state, payload.summary.model, payload.summary.usage);
+    if (!hoursOverride) {
+      markDigestCheckpoint(state, payload.fetched.nowUnixSec);
+    }
+
+    const fullSummaryMsg = `📋 סיכום וואטסאפ (מאז ${payload.fetched.sinceLocal} | ${payload.fetched.totalMessages} הודעות נסרקו):\n\n${payload.summary.text}`;
+    appendHistory(state, "user", `/wa_summary${hoursOverride ? ` ${hoursOverride}` : ""}`, getSenderName(ctx), maxHistory);
+    appendHistory(state, "model", fullSummaryMsg, "Gemini", maxHistory);
+
+    await sendLongReply(ctx, fullSummaryMsg);
+  } catch (err) {
+    console.error("WhatsApp summary error:", err);
+    await ctx.reply(`שגיאה בהפקת סיכום וואטסאפ: ${err.message}`);
+  }
+});
+
+bot.command("sheet", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const arg = (ctx.match || "").trim();
+  const saEmail = getServiceAccountEmail();
+
+  if (!arg) {
+    const lines = [
+      state.sheetId
+        ? `📊 Google Sheet מקושר לקבוצה:\nhttps://docs.google.com/spreadsheets/d/${state.sheetId}`
+        : "אין כרגע Google Sheet מקושר לקבוצה הזו.",
+      "",
+      isSheetsConfigured()
+        ? `✅ חיבור Google Service Account פעיל.\nשתפו את הגיליון (הרשאת Editor) עם:\n${saEmail}`
+        : "⚠️ קובץ Service Account עדיין לא הוצב בשרת (~/assistant-bot/secrets/google-sa.json).",
+      "",
+      "לקישור גיליון כתבו: /sheet <קישור ל-Google Sheets>\nלניתוק: /sheet unlink",
+    ];
+    await ctx.reply(lines.join("\n"));
+    return;
+  }
+
+  if (arg.toLowerCase() === "unlink") {
+    state.sheetId = "";
+    saveChatState(state);
+    await ctx.reply("הגיליון נותק מהקבוצה.");
+    return;
+  }
+
+  const sheetId = extractSpreadsheetId(arg);
+  if (!sheetId) {
+    await ctx.reply("לא הצלחתי לזהות קישור תקין של Google Sheets.");
+    return;
+  }
+
+  state.sheetId = sheetId;
+  saveChatState(state);
+
+  if (isSheetsConfigured()) {
+    try {
+      const info = await getSpreadsheetInfo(sheetId);
+      const tabs = info.sheets.map((s) => s.title).join(", ");
+      await ctx.reply(
+        `✅ הגיליון "${info.title}" חובר בהצלחה!\nטאבים שנמצאו: ${tabs}`
+      );
+      return;
+    } catch (err) {
+      await ctx.reply(
+        `שמרתי את הקישור לגיליון, אבל עדיין אין לי הרשאה לקרוא אותו.\nודאו ששיתפתם את הגיליון (Editor) עם:\n${saEmail}\n\n(${err.message})`
+      );
+      return;
+    }
+  }
+
+  await ctx.reply(
+    "שמרתי את הקישור לגיליון! ברגע שתשימו את קובץ ה-Service Account בשרת ותשתפו איתו את הגיליון – אוכל לקרוא ולכתוב אליו."
+  );
+});
+
+bot.command("reset", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  state.history = [];
+  saveChatState(state);
+  await ctx.reply("היסטוריית הצ'אט אופסה. ההערות השמורות והקבצים של הקבוצה נשארו שמורים.");
+});
+
+bot.command("model", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const arg = (ctx.match || "").trim();
+
+  if (!arg) {
+    const active = getActiveModel(state);
+    const presetsList = Object.entries(MODEL_PRESETS)
+      .map(([key, info]) => `• /model ${key}  ←  ${info.label} (${info.id})`)
+      .join("\n");
+    await ctx.reply(
+      [
+        `המודל הפעיל כרגע בקבוצה הזו: ${active}`,
+        "",
+        "להחלפת מודל:",
+        presetsList,
+        "",
+        "אפשר גם לכתוב שם מלא של כל מודל API, למשל: /model gemini-3.8-flash",
+      ].join("\n")
+    );
+    return;
+  }
+
+  const resolved = resolveModelInput(arg);
+  if (!resolved) {
+    await ctx.reply(
+      "שם מודל לא תקין. שלחו /model כדי לראות את הרשימה."
+    );
+    return;
+  }
+
+  state.model = resolved;
+  saveChatState(state);
+  await ctx.reply(`המודל של הקבוצה הוחלף ל: ${resolved}`);
+});
+
+function formatNum(n) {
+  return Number(n || 0).toLocaleString("en-US");
+}
+
+function makeBar(current, limit) {
+  if (!limit || limit <= 0) return "";
+  const pct = Math.min(100, Math.round((current / limit) * 100));
+  const filled = Math.round(pct / 10);
+  return `[${"█".repeat(filled)}${"░".repeat(10 - filled)}] ${pct}%`;
+}
+
+bot.command("search", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const arg = (ctx.match || "").trim().toLowerCase();
+
+  if (arg !== "on" && arg !== "off") {
+    await ctx.reply(
+      `חיפוש גוגל בקבוצה כרגע: ${state.searchEnabled ? "מופעל (on)" : "כבוי (off)"}\nלשינוי כתבו /search on או /search off\n*(שימו לב: Google Search Grounding דורש Billing פעיל ב-AI Studio).*`
+    );
+    return;
+  }
+
+  state.searchEnabled = arg === "on";
+  saveChatState(state);
+  await ctx.reply(
+    state.searchEnabled
+      ? "חיפוש גוגל הופעל בקבוצה הזו."
+      : "חיפוש גוגל כובה בקבוצה הזו."
+  );
+});
+
+bot.command("status", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const activeModel = getActiveModel(state);
+  const today = new Date().toISOString().slice(0, 10);
+  const u = state.usage || {};
+  const todayReqs = u.todayDate === today ? u.todayRequests || 0 : 0;
+  const todayToks = u.todayDate === today ? u.todayTokens || 0 : 0;
+  const todayRateLimits = u.todayDate === today ? u.todayRateLimits || 0 : 0;
+  const globalUsage = getGlobalUsage();
+
+  const lines = [
+    `📊 סטטוס: ${state.title}`,
+    `• מודל פעיל: ${activeModel}`,
+    `• חיפוש גוגל: ${state.searchEnabled ? "מופעל" : "כבוי"}`,
+    `• מצב תגובה: ${state.mode}`,
+    `• נושא: ${state.topic || "(לא הוגדר)"}`,
+    `• היסטוריה פעילה: ${state.history.length} הודעות | הערות קבועות: ${state.notes.length}`,
+    "",
+    "🔢 שימוש בקבוצה הזו:",
+    `• היום: ${formatNum(todayToks)} טוקנים (${formatNum(todayReqs)} בקשות)`,
+    `• סה״כ: ${formatNum(u.totalTokens)} טוקנים (${formatNum(u.totalRequests)} בקשות)`,
+  ];
+
+  if (u.lastRequest) {
+    lines.push(
+      `• הודעה אחרונה (${u.lastRequest.model}): ${formatNum(u.lastRequest.totalTokens)} טוקנים (קלט ${formatNum(u.lastRequest.promptTokens)} / פלט ${formatNum(u.lastRequest.candidatesTokens)})`
+    );
+  }
+
+  lines.push(
+    "",
+    `📈 מימוש הקצבה היומית (בכל הקבוצות – ${globalUsage.chatsCount} צ'אטים):`,
+    `• בקשות היום: ${formatNum(globalUsage.todayRequests)} / ${formatNum(dailyRequestLimit)} ${makeBar(globalUsage.todayRequests, dailyRequestLimit)}`,
+    `• טוקנים היום: ${formatNum(globalUsage.todayTokens)} / ${formatNum(dailyTokenLimit)} ${makeBar(globalUsage.todayTokens, dailyTokenLimit)}`,
+    `• סה״כ מצטבר: ${formatNum(globalUsage.totalTokens)} טוקנים (${formatNum(globalUsage.totalRequests)} בקשות)`,
+    `• חריגות קצב/מכסה (429) היום: ${todayRateLimits}`,
+    "",
+    "ℹ️ הערה: Google API לא מחזיר אחוז מכסה מדויק בזמן אמת – המדדים למעלה הם לפי היעד ב-.env. למכסה המדויקת של גוגל: aistudio.google.com/usage"
+  );
+
+  await ctx.reply(lines.join("\n"));
+});
+
+function shouldRespondToMessage(ctx, state, rawText) {
+  if (ctx.chat.type === "private") return true;
+  if (state.mode === "all") return true;
+
+  const botUsername = ctx.me?.username?.toLowerCase();
+  const isMentioned =
+    botUsername && rawText.toLowerCase().includes(`@${botUsername}`);
+  const isReplyToBot =
+    ctx.message?.reply_to_message?.from?.id === ctx.me?.id;
+
+  return Boolean(isMentioned || isReplyToBot);
+}
+
+bot.on("message", async (ctx) => {
+  const msg = ctx.message;
+  if (!msg) return;
+
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const sender = getSenderName(ctx);
+  const rawText = msg.text || msg.caption || "";
+
+  // Handle uploaded text/markdown knowledge files directly
+  if (msg.document && /\.(txt|md|csv|json)$/i.test(msg.document.file_name || "")) {
+    try {
+      const buf = await downloadTelegramFile(ctx, msg.document.file_id);
+      const content = buf.toString("utf8");
+      saveKnowledgeFile(ctx.chat.id, msg.document.file_name, content);
+      await ctx.reply(
+        `שמרתי את הקובץ "${msg.document.file_name}" בזיכרון הקבוע של הקבוצה! מעכשיו אני מכיר את כל התוכן שבו.`
+      );
+      if (!rawText) return;
+    } catch (err) {
+      console.error("Failed to save knowledge file:", err);
+      await ctx.reply("הייתה שגיאה בשמירת הקובץ. נסו שוב.");
+      return;
+    }
+  }
+
+  const respond = shouldRespondToMessage(ctx, state, rawText);
+
+  // If not responding in group, still save plain text to rolling context
+  if (!respond) {
+    if (rawText) {
+      appendHistory(state, "user", rawText, sender, maxHistory);
+    }
+    return;
+  }
+
+  // Strip @botUsername mention from prompt for cleaner input
+  const botUsername = ctx.me?.username;
+  const cleanedText = botUsername
+    ? rawText.replace(new RegExp(`@${botUsername}`, "gi"), "").trim()
+    : rawText.trim();
+
+  const attachments = [];
+
+  try {
+    await ctx.replyWithChatAction("typing");
+
+    if (msg.photo && msg.photo.length > 0) {
+      const bestPhoto = msg.photo[msg.photo.length - 1];
+      const buf = await downloadTelegramFile(ctx, bestPhoto.file_id);
+      attachments.push({
+        mimeType: "image/jpeg",
+        base64Data: buf.toString("base64"),
+      });
+    } else if (msg.document && msg.document.mime_type) {
+      const supported =
+        msg.document.mime_type === "application/pdf" ||
+        msg.document.mime_type.startsWith("image/") ||
+        msg.document.mime_type.startsWith("audio/");
+      if (supported) {
+        const buf = await downloadTelegramFile(ctx, msg.document.file_id);
+        attachments.push({
+          mimeType: msg.document.mime_type,
+          base64Data: buf.toString("base64"),
+        });
+      }
+    } else if (msg.voice) {
+      const buf = await downloadTelegramFile(ctx, msg.voice.file_id);
+      attachments.push({
+        mimeType: msg.voice.mime_type || "audio/ogg",
+        base64Data: buf.toString("base64"),
+      });
+    } else if (msg.audio) {
+      const buf = await downloadTelegramFile(ctx, msg.audio.file_id);
+      attachments.push({
+        mimeType: msg.audio.mime_type || "audio/mpeg",
+        base64Data: buf.toString("base64"),
+      });
+    }
+
+    const promptForModel = cleanedText
+      ? `[${sender}]: ${cleanedText}`
+      : `[${sender}] sent an attachment. Please analyze it, summarize key details relevant to our group/trip, and respond helpfully.`;
+
+    const result = await withLiveStatus(ctx, "⏳ חושב...", () =>
+      askGemini(state, promptForModel, attachments, sender)
+    );
+
+    // Save turn to rolling history & record token usage
+    const historyUserText =
+      cleanedText || (attachments.length > 0 ? "[שלח/ה קובץ או הודעה קולית]" : "");
+    appendHistory(state, "user", historyUserText, sender, maxHistory);
+    appendHistory(state, "model", result.text, "Gemini", maxHistory);
+    recordUsage(state, result.model, result.usage);
+
+    await sendLongReply(ctx, result.text);
+  } catch (err) {
+    console.error("Error handling message:", err);
+    const errText = String(err?.message || "");
+    if (err?.status === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(errText)) {
+      recordRateLimit(state);
+      await ctx.reply(
+        "הגענו כרגע למגבלת הקצב/הקצבה של המודל (429). אפשר להמתין דקה או להחליף מודל עם /model flash"
+      );
+      return;
+    }
+    await ctx.reply(
+      `אופס, קרתה שגיאה מול Gemini:\n${errText || "שגיאה לא ידועה"}`
+    );
+  }
+});
+
+bot.catch((err) => {
+  console.error("Bot error:", err);
+});
+
+console.log("Starting assistant-bot...");
+startReminderLoop(bot);
+bot.start({
+  onStart: (botInfo) => {
+    console.log(`Bot @${botInfo.username} is running!`);
+  },
+});
