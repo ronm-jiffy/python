@@ -3,6 +3,7 @@
 ## Players
 - **Ron / רון / me / אני** -> `SmOkImOkEy` (PS5 Floodgate `.` prefix is resolved automatically)
 - **Ofri / עופרי** -> `ofra_kofra` (PS5 Floodgate `.` prefix is resolved automatically)
+- **Yael / יעל / יעלי** -> `yaeli` (PS5 Floodgate `.` prefix is resolved automatically)
 - **Bot** -> `BatyahBot`
 
 ## Tool Selection (RCON vs `BatyahBot`)
