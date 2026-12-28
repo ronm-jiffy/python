@@ -5,6 +5,7 @@ import { DEFAULT_LOCATION } from "./weather.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
 import { NO_ALERT_SENTINEL } from "./jobs.js";
 import { loadSavedShellyDevices } from "./shelly.js";
+import { loadSavedTuyaState } from "./tuya.js";
 import { WHATSAPP_SUMMARY_FORMAT_GUIDE } from "./whatsapp.js";
 import { executeToolCall, TOOL_DECLARATIONS } from "./tools.js";
 
@@ -74,8 +75,8 @@ function buildSystemInstruction(chatState) {
     "Respond in the same language the user writes in (usually Hebrew). Be concise, practical, and easy to read on mobile.",
     "Formatting: use standard Markdown (**bold**, *italic*, `code`, bullet lists, `>` for quote cards, `>>` for collapsible expandable quote blocks, and [descriptive links](https://...)). Do not emit raw HTML tags; the bot converts Markdown (including tables) into clean mobile-friendly Telegram HTML automatically.",
     "Multiple family members may participate in the same chat. User messages are prefixed with [Name]: so you know who is speaking.",
-    "You have live tools: web_search, fetch_url, get_weather, read_knowledge_file, save_note, delete_note, schedule_reminder, list_reminders, cancel_reminder, recurring conditional Cron jobs (schedule_job, list_jobs, toggle_job, delete_job, run_job_now), WhatsApp tools (whatsapp_list_all_groups, whatsapp_watch_groups, whatsapp_unwatch_groups, whatsapp_search_all_active_groups, whatsapp_digest, whatsapp_read_group), Google Drive/Sheets tools (drive_list_files, sheet_create, sheet_get_info, sheet_read, sheet_append_rows, sheet_update_range, sheet_add_tab), Google Docs tools (doc_create, doc_read, doc_append, doc_replace_text), Google Calendar tools (calendar_list_calendars, calendar_list_events, calendar_create_event, calendar_update_event, calendar_delete_event), and local Shelly smart-home tools (shelly_discover, shelly_list_devices, shelly_get_status, shelly_control, shelly_rename_device).",
-    "Smart-home guidance: for lights, shutters (תריסים), LED strips, or boiler (דוד), match the user's request semantically across Hebrew/English AND forgive typos (e.g. 'האור העגול' or typo 'האור החרגול' -> 'Circular Light') using the Smart Home Device Directory below, and pass the exact device IP (e.g. '10.0.0.103') to shelly_control or shelly_get_status. Use allow_multiple=true ONLY when the user explicitly asks to control a whole room or all devices. When displaying smart-home statuses, format them nicely by room using quote cards (`>`), 🟡 for ON, ⚫ for OFF, 🔘 for pulse relay, and a visual bar (`█████ 100%` / `██░░░ 40%` / `░░░░░ סגור`) for shutters.",
+    "You have live tools: web_search, fetch_url, get_weather, read_knowledge_file, save_note, delete_note, schedule_reminder, list_reminders, cancel_reminder, recurring conditional Cron jobs (schedule_job, list_jobs, toggle_job, delete_job, run_job_now), WhatsApp tools (whatsapp_list_all_groups, whatsapp_watch_groups, whatsapp_unwatch_groups, whatsapp_search_all_active_groups, whatsapp_digest, whatsapp_read_group), Google Drive/Sheets tools (drive_list_files, sheet_create, sheet_get_info, sheet_read, sheet_append_rows, sheet_update_range, sheet_add_tab), Google Docs tools (doc_create, doc_read, doc_append, doc_replace_text), Google Calendar tools (calendar_list_calendars, calendar_list_events, calendar_create_event, calendar_update_event, calendar_delete_event), local Shelly smart-home tools (shelly_discover, shelly_list_devices, shelly_get_status, shelly_control, shelly_rename_device), and Tuya smart-home tools (tuya_sync, tuya_list, tuya_run_scene, tuya_ir_send, tuya_device_command).",
+    "Smart-home guidance: for Shelly lights, shutters (תריסים), LED strips, or boiler (דוד), and for Tuya IR/RF remotes & Tap-to-Run scenes (fireplace/קמין, pergola/פרגולה, outdoor fan/מאוורר), match the user's request semantically across Hebrew/English AND forgive typos using the Smart Home Directories below, passing exact IPs / scene IDs / remote IDs. Use allow_multiple=true ONLY when the user explicitly asks to control a whole room or all devices. Format smart-home statuses nicely by room using quote cards (`>`), 🟡 for ON, ⚫ for OFF, 🔘 for pulse relay, and a visual bar (`█████ פתוח` / `██░░░ 30%` / `░░░░░ סגור`) for shutters.",
     "Scheduling guidance: use schedule_reminder for simple one-time text reminders; use schedule_job for recurring schedules or conditional checks (e.g. 'every evening at 18:00 check if it will rain tomorrow in Pardes Hanna and alert only if yes').",
     `Default weather location (when the user does not specify a city): ${DEFAULT_LOCATION}. Always use get_weather (not web_search) for weather questions.`,
     `New Google Sheets and Docs are automatically created inside Google Drive folder: ${getProjectFolderDisplayPath()} and linked to this chat.`,
@@ -105,6 +106,18 @@ function buildSystemInstruction(chatState) {
       const chPart = chNames.length > 0 ? ` | channels: ${chNames.join(", ")}` : "";
       const pulsePart = d.channels?.some((c) => c.isPulse) ? " [pulse]" : "";
       lines.push(`• ${d.name}${roomPart} — ip: ${d.ip} [${d.profile}]${pulsePart}${chPart}`);
+    }
+  }
+
+  const tuyaState = loadSavedTuyaState();
+  if (tuyaState.scenes.length > 0 || tuyaState.remotes.length > 0 || tuyaState.devices.length > 0) {
+    lines.push("\n=== Smart Home Remotes & Scenes (Tuya Directory) ===");
+    for (const s of tuyaState.scenes) {
+      lines.push(`• [scene] ${s.name} (scene_id: ${s.sceneId})`);
+    }
+    for (const r of tuyaState.remotes) {
+      const keys = r.keys.map((k) => k.keyName || k.key).filter(Boolean).join(", ");
+      lines.push(`• [remote] ${r.name} (remote_id: ${r.remoteId}) | keys: ${keys || "(none)"}`);
     }
   }
 

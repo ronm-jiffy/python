@@ -61,6 +61,14 @@ import {
   renameShellyDevice,
 } from "./shelly.js";
 import {
+  isTuyaConfigured,
+  loadSavedTuyaState,
+  sendTuyaDeviceCommand,
+  sendTuyaRemoteCommand,
+  syncTuyaDevices,
+  triggerTuyaScene,
+} from "./tuya.js";
+import {
   addWatchedGroupsToChat,
   ensureChatWhatsAppConfig,
   fetchNewMessagesForWatchedGroups,
@@ -788,6 +796,90 @@ export const TOOL_DECLARATIONS = [
         },
       },
       required: ["device_query"],
+    },
+  },
+  {
+    name: "tuya_sync",
+    description:
+      "Sync all Tuya Cloud Tap-to-Run scenes, IR/RF universal remotes (fireplace/קמין, pergola/פרגולה, outdoor fan/מאוורר), button keys, and smart devices.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "tuya_list",
+    description:
+      "List all synced Tuya Tap-to-Run scenes, IR/RF virtual remotes (with their available button keys), and devices.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "tuya_run_scene",
+    description:
+      "Trigger a Tuya Tap-to-Run scene by scene_id or name (ideal for RF/IR scenes like turning on/off the fireplace, adjusting fireplace temperature, opening/closing/stopping the pergola, or adjusting the outdoor porch fan).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        scene_query: {
+          type: Type.STRING,
+          description: "Scene ID or scene name from the Tuya directory.",
+        },
+        times: {
+          type: Type.INTEGER,
+          description:
+            "Optional number of times to trigger the scene (1 to 5, default 1 — useful for stepping temperature or fan speed up/down multiple times).",
+        },
+      },
+      required: ["scene_query"],
+    },
+  },
+  {
+    name: "tuya_ir_send",
+    description:
+      "Send a button press to a Tuya IR/RF virtual remote (e.g. fireplace/קמין, pergola/פרגולה, outdoor fan/מאוורר).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        remote_query: {
+          type: Type.STRING,
+          description: "Remote ID or remote name from the Tuya directory.",
+        },
+        key_query: {
+          type: Type.STRING,
+          description: "Button key_id or key_name on that remote (e.g. 'power', 'open', 'close', 'fan_speed').",
+        },
+      },
+      required: ["remote_query", "key_query"],
+    },
+  },
+  {
+    name: "tuya_device_command",
+    description:
+      "Send standard control commands (code/value pairs) to a regular Tuya smart device.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        device_query: {
+          type: Type.STRING,
+          description: "Device ID or device name.",
+        },
+        commands: {
+          type: Type.ARRAY,
+          description: "Array of { code, value } command objects.",
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              code: { type: Type.STRING },
+              value: { type: Type.STRING },
+            },
+            required: ["code", "value"],
+          },
+        },
+      },
+      required: ["device_query", "commands"],
     },
   },
   {
@@ -1531,6 +1623,42 @@ export async function executeToolCall(call, chatState, senderName) {
         newName: args.new_name ? String(args.new_name) : "",
         newRoom: args.new_room ? String(args.new_room) : "",
         isPulse: args.is_pulse !== undefined ? Boolean(args.is_pulse) : undefined,
+      });
+    }
+    if (name === "tuya_sync") {
+      return await syncTuyaDevices();
+    }
+    if (name === "tuya_list") {
+      if (!isTuyaConfigured()) {
+        return { ok: false, error: "Tuya is not configured in .env yet." };
+      }
+      const state = loadSavedTuyaState();
+      return { ok: true, ...state };
+    }
+    if (name === "tuya_run_scene") {
+      return await triggerTuyaScene(String(args.scene_query || ""), {
+        times: args.times ? Number(args.times) : 1,
+      });
+    }
+    if (name === "tuya_ir_send") {
+      return await sendTuyaRemoteCommand({
+        remoteQuery: String(args.remote_query || ""),
+        keyQuery: String(args.key_query || ""),
+      });
+    }
+    if (name === "tuya_device_command") {
+      const parsedCommands = (Array.isArray(args.commands) ? args.commands : []).map(
+        (c) => {
+          let val = c.value;
+          if (val === "true") val = true;
+          else if (val === "false") val = false;
+          else if (typeof val === "string" && /^-?\d+(\.\d+)?$/.test(val)) val = Number(val);
+          return { code: String(c.code || ""), value: val };
+        }
+      );
+      return await sendTuyaDeviceCommand({
+        deviceQuery: String(args.device_query || ""),
+        commands: parsedCommands,
       });
     }
     if (name === "whatsapp_digest") {

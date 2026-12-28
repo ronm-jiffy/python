@@ -68,6 +68,12 @@ import {
   formatHomeStatusMarkdown,
   getShellyLiveStatus,
 } from "./shelly.js";
+import {
+  formatTuyaSummaryMarkdown,
+  isTuyaConfigured,
+  loadSavedTuyaState,
+  syncTuyaDevices,
+} from "./tuya.js";
 import { getGoogleAuthMode } from "./googleAuth.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
 import { sendFormattedMarkdown } from "./telegramFormat.js";
@@ -762,38 +768,50 @@ bot.command("home", async (ctx) => {
   const arg = (ctx.match || "").trim();
   try {
     if (arg.toLowerCase() === "sync") {
-      const res = await withLiveStatus(
+      const { shellyRes, tuyaRes } = await withLiveStatus(
         ctx,
-        "⏳ סורק התקני Shelly ברשת המקומית ומסנכרן שמות מ-Shelly Cloud...",
-        () => discoverShellyDevices({ syncCloud: true })
+        "⏳ מסנכרן התקני Shelly ו-Tuya...",
+        async () => {
+          const shellyRes = await discoverShellyDevices({ syncCloud: true });
+          const tuyaRes = isTuyaConfigured() ? await syncTuyaDevices() : null;
+          return { shellyRes, tuyaRes };
+        }
       );
-      const cloudNote = res.cloudSynced
+      const cloudNote = shellyRes.cloudSynced
         ? "✅ שמות וחדרים סונכרנו מ-Shelly Cloud."
-        : res.cloudError
-          ? `⚠️ סנכרון Shelly Cloud נכשל (${res.cloudError}) — נשמרו נתונים מקומיים.`
+        : shellyRes.cloudError
+          ? `⚠️ סנכרון Shelly Cloud נכשל (${shellyRes.cloudError}) — נשמרו נתונים מקומיים.`
           : "ℹ️ Shelly Cloud לא מוגדר — נשמרו שמות מקומיים.";
-      const list = res.devices
+      const list = shellyRes.devices
         .map(
           (d) =>
             `• **${d.name}**${d.room ? ` *(${d.room})*` : ""} — \`${d.ip}\` [${d.profile}${d.auth ? " 🔒" : ""}]`
         )
         .join("\n");
+      const tuyaSection = tuyaRes
+        ? tuyaRes.ok
+          ? `\n\n📡 **Tuya סונכרן:** ${tuyaRes.remotesCount} שלטים · ${tuyaRes.scenesCount} תרחישים · ${tuyaRes.devicesCount} מכשירים`
+          : `\n\n⚠️ **סנכרון Tuya נכשל:** ${tuyaRes.error}`
+        : "";
       await sendLongReply(
         ctx,
-        `🏠 **נמצאו ${res.foundCount} התקני Shelly** (\`${res.ipRange}\`)\n${cloudNote}\n\n${list}`
+        `🏠 **נמצאו ${shellyRes.foundCount} התקני Shelly** (\`${shellyRes.ipRange}\`)\n${cloudNote}\n\n${list}${tuyaSection}`
       );
       return;
     }
 
     const status = await withLiveStatus(
       ctx,
-      "⏳ בודק סטטוס חי מהתקני Shelly...",
+      "⏳ בודק סטטוס חי מהבית החכם...",
       () => getShellyLiveStatus({ query: arg })
     );
-    await sendLongReply(ctx, formatHomeStatusMarkdown(status));
+    const tuyaBlock = !arg && isTuyaConfigured()
+      ? formatTuyaSummaryMarkdown(loadSavedTuyaState())
+      : "";
+    await sendLongReply(ctx, `${formatHomeStatusMarkdown(status)}${tuyaBlock}`);
   } catch (err) {
     console.error("Home/Shelly command error:", err);
-    await ctx.reply(`שגיאה בגישה ל-Shelly: ${err.message}`);
+    await ctx.reply(`שגיאה בגישה לבית החכם: ${err.message}`);
   }
 });
 
