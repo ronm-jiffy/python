@@ -801,14 +801,18 @@ async function controlSingleDevice(
     return { ok: true, ip: device.ip, name: device.name, room: device.room, action: act, params, result: res };
   }
 
-  // Switch / boiler pulse controls
-  if (act === "pulse" || (chMeta.isPulse && (act === "on" || act === "toggle"))) {
+  // Switch / boiler momentary pushbutton (pulse) controls:
+  // For pulse relays (like the Boiler), ON, OFF, TOGGLE, and PULSE all send the exact same momentary button press!
+  if (
+    act === "pulse" ||
+    (chMeta.isPulse && (act === "on" || act === "off" || act === "toggle"))
+  ) {
     const delay =
-      timerSec !== null && Number(timerSec) > 0
+      timerSec !== null && Number(timerSec) > 0 && Number(timerSec) <= 5
         ? Number(timerSec)
-        : chMeta.autoOffDelay || 1;
+        : chMeta.autoOffDelay || 0.5;
     const params = { id: chMeta.index, on: true };
-    // Always enforce hardware toggle_after if the device doesn't already have auto_off
+    // Enforce hardware toggle_after if the device doesn't already have auto_off
     if (!chMeta.autoOffDelay) {
       params.toggle_after = delay;
     }
@@ -818,6 +822,8 @@ async function controlSingleDevice(
       ip: device.ip,
       name: device.name,
       room: device.room,
+      isPulse: true,
+      channel: chMeta.index,
       action: `pulse (${delay}s)`,
       result: res,
     };
@@ -825,7 +831,7 @@ async function controlSingleDevice(
 
   if (act === "toggle") {
     const res = await shellyRpc(device.ip, "Switch.Toggle", { id: chMeta.index });
-    return { ok: true, ip: device.ip, name: device.name, room: device.room, action: "toggle", result: res };
+    return { ok: true, ip: device.ip, name: device.name, room: device.room, isPulse: false, channel: chMeta.index, action: "toggle", result: res };
   }
   if (act === "on" || act === "off") {
     const params = { id: chMeta.index, on: act === "on" };
@@ -833,7 +839,7 @@ async function controlSingleDevice(
       params.toggle_after = Number(timerSec);
     }
     const res = await shellyRpc(device.ip, "Switch.Set", params);
-    return { ok: true, ip: device.ip, name: device.name, room: device.room, action: act, result: res };
+    return { ok: true, ip: device.ip, name: device.name, room: device.room, isPulse: false, channel: chMeta.index, action: act, result: res };
   }
 
   throw new Error(

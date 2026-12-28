@@ -1,10 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  DEFAULT_FIREPLACE_ATTEMPTS,
+  buildFollowUpOffsetsSec,
   canonicalizeTuyaPath,
   computeTuyaSignature,
   formatTuyaSummaryMarkdown,
-  getFireplaceSecondTriggerSec,
+  getFireplaceIntervalSec,
   isFireplaceTurnOffScene,
   isFireplaceTurnOnScene,
 } from "../src/tuya.js";
@@ -42,8 +44,12 @@ test("formatTuyaSummaryMarkdown formats remotes and scenes cleanly", () => {
   assert.ok(md.includes("⚡ **פתח פרגולה**"));
 });
 
-test("fireplace double-ignition rule helpers match on/off scenes and default to 30s", () => {
-  assert.equal(getFireplaceSecondTriggerSec(), 30);
+test("fireplace ignition rule defaults to 2 attempts @ 45s and computes multi-attempt offsets", () => {
+  assert.equal(DEFAULT_FIREPLACE_ATTEMPTS, 2);
+  assert.equal(getFireplaceIntervalSec(), 45);
+  assert.deepEqual(buildFollowUpOffsetsSec(1, 45), []);
+  assert.deepEqual(buildFollowUpOffsetsSec(2, 45), [45]);
+  assert.deepEqual(buildFollowUpOffsetsSec(3, 45), [45, 90]);
   assert.equal(isFireplaceTurnOnScene("Turn on fireplace"), true);
   assert.equal(isFireplaceTurnOnScene("turn off fireplace"), false);
   assert.equal(isFireplaceTurnOffScene("turn off fireplace"), true);

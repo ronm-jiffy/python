@@ -61,6 +61,7 @@ import {
   renameShellyDevice,
 } from "./shelly.js";
 import {
+  igniteFireplace,
   isTuyaConfigured,
   loadSavedTuyaState,
   sendTuyaDeviceCommand,
@@ -761,7 +762,12 @@ export const TOOL_DECLARATIONS = [
         },
         timer_sec: {
           type: Type.NUMBER,
-          description: "Optional auto-off timer in seconds (e.g. 1 for pulse, or 1800 to turn off after 30 min).",
+          description: "Optional short hardware pulse/auto-off in seconds (do NOT use for multi-minute boiler timers; use duration_minutes instead!).",
+        },
+        duration_minutes: {
+          type: Type.NUMBER,
+          description:
+            "Optional duration in minutes (e.g. 40 for 'תדליק את הדוד ל-40 דקות' or 'תדליק את האור ל-20 דקות'). Executes now AND schedules a persistent automatic turn-off action at now + duration_minutes (sends a second pulse for momentary pushbutton relays like Boiler, or 'off' for regular lights/switches). Cancellable via cancel_reminder / /delreminder.",
         },
         allow_multiple: {
           type: Type.BOOLEAN,
@@ -817,6 +823,29 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
+    name: "tuya_fireplace_ignite",
+    description:
+      "Turn ON the fireplace (קמין) using the multi-attempt ignition sequence: triggers immediately, then repeats automatically every 45 seconds in the background. Default is 2 attempts (0s, +45s); pass attempts=3 if the user asks 'תדליק את הקמין 3 פעמים' (0s, +45s, +90s), or attempts=1 for a single press. Optionally schedule automatic turn-off after auto_off_minutes.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        attempts: {
+          type: Type.INTEGER,
+          description: "Total ignition presses to send (1 to 5, default 2).",
+        },
+        interval_sec: {
+          type: Type.INTEGER,
+          description: "Seconds to wait between ignition presses (default 45).",
+        },
+        auto_off_minutes: {
+          type: Type.NUMBER,
+          description:
+            "Optional: automatically schedule 'turn off fireplace' after N minutes.",
+        },
+      },
+    },
+  },
+  {
     name: "tuya_run_scene",
     description:
       "Trigger a Tuya Tap-to-Run scene by scene_id or name (ideal for RF/IR scenes like turning on/off the fireplace, adjusting fireplace temperature, opening/closing/stopping the pergola, or adjusting the outdoor porch fan).",
@@ -832,8 +861,60 @@ export const TOOL_DECLARATIONS = [
           description:
             "Optional number of times to trigger the scene (1 to 5, default 1 — useful for stepping temperature or fan speed up/down multiple times).",
         },
+        auto_off_minutes: {
+          type: Type.NUMBER,
+          description:
+            "Optional: schedule automatic turn-off scene after N minutes (e.g. turning on the fireplace for 45 minutes automatically schedules 'turn off fireplace' at now + 45m).",
+        },
       },
       required: ["scene_query"],
+    },
+  },
+  {
+    name: "schedule_smart_home_action",
+    description:
+      "Schedule a delayed one-time Shelly or Tuya smart-home action to run automatically at a future time or after N minutes (e.g. 'turn off the boiler in 40 minutes', 'close all shutters in 30 minutes', 'turn off fireplace at 23:00'). Persisted to disk and cancellable via /delreminder.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        description: {
+          type: Type.STRING,
+          description: "Short Hebrew description shown in /reminders and when executed (e.g. 'כיבוי אוטומטי: דוד').",
+        },
+        delay_minutes: {
+          type: Type.NUMBER,
+          description: "Run after N minutes from now (provide either delay_minutes or due_at_iso).",
+        },
+        due_at_iso: {
+          type: Type.STRING,
+          description: "Exact ISO-8601 timestamp with timezone offset when to execute (provide either delay_minutes or due_at_iso).",
+        },
+        provider: {
+          type: Type.STRING,
+          description: "'shelly' or 'tuya_scene'.",
+        },
+        device_query: {
+          type: Type.STRING,
+          description: "For provider='shelly': target Shelly IP or name (e.g. '10.0.0.109').",
+        },
+        action: {
+          type: Type.STRING,
+          description: "For provider='shelly': 'on', 'off', 'toggle', 'pulse', 'open', 'close', 'stop', 'position'.",
+        },
+        position: {
+          type: Type.INTEGER,
+          description: "Optional shutter position 0-100 for provider='shelly' with action='position'.",
+        },
+        allow_multiple: {
+          type: Type.BOOLEAN,
+          description: "Optional allow_multiple flag for provider='shelly'.",
+        },
+        scene_query: {
+          type: Type.STRING,
+          description: "For provider='tuya_scene': scene_id or scene name (e.g. 'turn off fireplace').",
+        },
+      },
+      required: ["description", "provider"],
     },
   },
   {
@@ -1305,6 +1386,7 @@ export async function executeToolCall(call, chatState, senderName) {
     if (name === "list_reminders") {
       const items = listChatReminders(chatState.chatId).map((r, i) => ({
         index: i + 1,
+        type: r.action ? "scheduled_action" : "reminder",
         text: r.text,
         dueLocal: formatLocalDateTime(r.dueAtIso),
         author: r.author,
@@ -1607,15 +1689,54 @@ export async function executeToolCall(call, chatState, senderName) {
       });
     }
     if (name === "shelly_control") {
-      return await controlShellyDevice({
+      const durationMin =
+        args.duration_minutes !== undefined && Number(args.duration_minutes) > 0
+          ? Number(args.duration_minutes)
+          : null;
+
+      const res = await controlShellyDevice({
         deviceQuery: String(args.device_query || ""),
         action: String(args.action || ""),
         channel: args.channel !== undefined ? Number(args.channel) : 0,
         position: args.position !== undefined ? Number(args.position) : null,
         brightness: args.brightness !== undefined ? Number(args.brightness) : null,
-        timerSec: args.timer_sec !== undefined ? Number(args.timer_sec) : null,
+        // Never pass long multi-minute timers to hardware toggle_after when duration_minutes handles it persistently
+        timerSec:
+          !durationMin && args.timer_sec !== undefined ? Number(args.timer_sec) : null,
         allowMultiple: Boolean(args.allow_multiple),
       });
+
+      if (res.ok && durationMin && Array.isArray(res.results) && res.results.length > 0) {
+        const dueAtIso = new Date(Date.now() + durationMin * 60 * 1000).toISOString();
+        const scheduledOff = [];
+        for (const item of res.results) {
+          if (!item.ok) continue;
+          const followUpAction = item.isPulse ? "pulse" : "off";
+          const desc = `כיבוי אוטומטי: ${item.name} (${durationMin} דק׳)`;
+          const rem = addReminder(chatState.chatId, desc, dueAtIso, senderName, {
+            action: {
+              type: "shelly_control",
+              params: {
+                deviceQuery: item.ip,
+                action: followUpAction,
+                channel: item.channel ?? 0,
+              },
+            },
+          });
+          scheduledOff.push({
+            device: item.name,
+            ip: item.ip,
+            followUpAction,
+            dueLocal: formatLocalDateTime(rem.dueAtIso),
+          });
+        }
+        return {
+          ...res,
+          autoOffMinutes: durationMin,
+          scheduledAutoOff: scheduledOff,
+        };
+      }
+      return res;
     }
     if (name === "shelly_rename_device") {
       return await renameShellyDevice({
@@ -1635,10 +1756,133 @@ export async function executeToolCall(call, chatState, senderName) {
       const state = loadSavedTuyaState();
       return { ok: true, ...state };
     }
-    if (name === "tuya_run_scene") {
-      return await triggerTuyaScene(String(args.scene_query || ""), {
-        times: args.times ? Number(args.times) : 1,
+    if (name === "tuya_fireplace_ignite") {
+      const res = await igniteFireplace({
+        attempts: args.attempts !== undefined ? Number(args.attempts) : undefined,
+        intervalSec:
+          args.interval_sec !== undefined ? Number(args.interval_sec) : null,
       });
+      const autoOffMin =
+        args.auto_off_minutes !== undefined && Number(args.auto_off_minutes) > 0
+          ? Number(args.auto_off_minutes)
+          : null;
+      if (res.ok && autoOffMin) {
+        const dueAtIso = new Date(Date.now() + autoOffMin * 60 * 1000).toISOString();
+        const rem = addReminder(
+          chatState.chatId,
+          `כיבוי אוטומטי: קמין (${autoOffMin} דק׳)`,
+          dueAtIso,
+          senderName,
+          {
+            action: {
+              type: "tuya_run_scene",
+              params: { sceneQuery: "turn off fireplace" },
+            },
+          }
+        );
+        return {
+          ...res,
+          autoOffMinutes: autoOffMin,
+          scheduledAutoOff: {
+            scene: "turn off fireplace",
+            dueLocal: formatLocalDateTime(rem.dueAtIso),
+          },
+        };
+      }
+      return res;
+    }
+    if (name === "tuya_run_scene") {
+      const res = await triggerTuyaScene(String(args.scene_query || ""), {
+        times: args.times !== undefined ? Number(args.times) : null,
+      });
+      const autoOffMin =
+        args.auto_off_minutes !== undefined && Number(args.auto_off_minutes) > 0
+          ? Number(args.auto_off_minutes)
+          : null;
+      if (res.ok && autoOffMin) {
+        const triggeredLower = String(res.triggered || "").toLowerCase();
+        const offScene = triggeredLower.includes("fireplace")
+          ? "turn off fireplace"
+          : triggeredLower.includes("fan")
+            ? "turn off the porch fan"
+            : triggeredLower.includes("pergola")
+              ? "close the pergola"
+              : "";
+        if (offScene) {
+          const dueAtIso = new Date(Date.now() + autoOffMin * 60 * 1000).toISOString();
+          const rem = addReminder(
+            chatState.chatId,
+            `כיבוי אוטומטי: ${res.triggered} → ${offScene} (${autoOffMin} דק׳)`,
+            dueAtIso,
+            senderName,
+            {
+              action: {
+                type: "tuya_run_scene",
+                params: { sceneQuery: offScene },
+              },
+            }
+          );
+          return {
+            ...res,
+            autoOffMinutes: autoOffMin,
+            scheduledAutoOff: {
+              scene: offScene,
+              dueLocal: formatLocalDateTime(rem.dueAtIso),
+            },
+          };
+        }
+      }
+      return res;
+    }
+    if (name === "schedule_smart_home_action") {
+      const delayMin =
+        args.delay_minutes !== undefined ? Number(args.delay_minutes) : null;
+      let dueAtIso = args.due_at_iso ? String(args.due_at_iso).trim() : "";
+      if (!dueAtIso && delayMin && delayMin > 0) {
+        dueAtIso = new Date(Date.now() + delayMin * 60 * 1000).toISOString();
+      }
+      if (!dueAtIso) {
+        return {
+          ok: false,
+          error: "Provide either delay_minutes (>0) or due_at_iso.",
+        };
+      }
+      const provider = String(args.provider || "").trim().toLowerCase();
+      let actionPayload;
+      if (provider === "shelly") {
+        actionPayload = {
+          type: "shelly_control",
+          params: {
+            deviceQuery: String(args.device_query || ""),
+            action: String(args.action || ""),
+            position: args.position !== undefined ? Number(args.position) : null,
+            allowMultiple: Boolean(args.allow_multiple),
+          },
+        };
+      } else if (provider === "tuya_scene") {
+        actionPayload = {
+          type: "tuya_run_scene",
+          params: {
+            sceneQuery: String(args.scene_query || ""),
+          },
+        };
+      } else {
+        return { ok: false, error: "provider must be 'shelly' or 'tuya_scene'." };
+      }
+
+      const rem = addReminder(
+        chatState.chatId,
+        String(args.description || "פעולת בית חכם מתוזמנת"),
+        dueAtIso,
+        senderName,
+        { action: actionPayload }
+      );
+      return {
+        ok: true,
+        description: rem.text,
+        scheduledForLocal: formatLocalDateTime(rem.dueAtIso),
+        dueAtIso: rem.dueAtIso,
+      };
     }
     if (name === "tuya_ir_send") {
       return await sendTuyaRemoteCommand({

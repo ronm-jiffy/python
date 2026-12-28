@@ -19,14 +19,29 @@ const REGION_HOSTS = {
 let cachedToken = null;
 let cachedTokenExpiresAt = 0;
 
-// Pending delayed follow-up triggers (e.g. fireplace 30s second ignition pulse)
+// Pending delayed follow-up timers (e.g. fireplace 45s multi-attempt ignition pulses)
 const pendingFollowUpTimers = new Map();
 
-export function getFireplaceSecondTriggerSec() {
-  const raw = process.env.TUYA_FIREPLACE_SECOND_TRIGGER_SEC;
-  if (raw === undefined || raw === "") return 30;
+export const DEFAULT_FIREPLACE_ATTEMPTS = 2;
+
+export function getFireplaceIntervalSec() {
+  const raw =
+    process.env.TUYA_FIREPLACE_INTERVAL_SEC ??
+    process.env.TUYA_FIREPLACE_SECOND_TRIGGER_SEC;
+  if (raw === undefined || raw === "") return 45;
   const num = Number(raw);
-  return Number.isFinite(num) && num >= 0 ? num : 30;
+  return Number.isFinite(num) && num >= 0 ? num : 45;
+}
+
+export function buildFollowUpOffsetsSec(attempts, intervalSec) {
+  const safeAttempts = Math.min(5, Math.max(1, Math.round(Number(attempts) || 1)));
+  const safeInterval = Math.min(180, Math.max(0, Math.round(Number(intervalSec) || 0)));
+  if (safeAttempts <= 1 || safeInterval <= 0) return [];
+  const offsets = [];
+  for (let i = 1; i < safeAttempts; i++) {
+    offsets.push(i * safeInterval);
+  }
+  return offsets;
 }
 
 export function isFireplaceTurnOnScene(name) {
@@ -38,13 +53,13 @@ export function isFireplaceTurnOffScene(name) {
 }
 
 export function cancelPendingFireplaceIgnition() {
-  const timer = pendingFollowUpTimers.get("fireplace_on");
-  if (timer) {
-    clearTimeout(timer);
+  const timers = pendingFollowUpTimers.get("fireplace_on");
+  if (Array.isArray(timers) && timers.length > 0) {
+    for (const t of timers) clearTimeout(t);
     pendingFollowUpTimers.delete("fireplace_on");
-    return true;
+    return timers.length;
   }
-  return false;
+  return 0;
 }
 
 export function getTuyaConfig() {
@@ -438,11 +453,121 @@ async function ensureTuyaLoaded() {
   return state;
 }
 
+async function triggerMatchedSceneOnce(matched) {
+  if (matched.apiVersion === "v1") {
+    await tuyaRequest(
+      "POST",
+      `/v1.0/homes/${encodeURIComponent(matched.homeId)}/scenes/${encodeURIComponent(
+        matched.sceneId
+      )}/trigger`
+    );
+  } else {
+    await tuyaRequest(
+      "POST",
+      `/v2.0/cloud/scene/rule/${encodeURIComponent(matched.sceneId)}/actions/trigger`
+    );
+  }
+}
+
+/**
+ * Dedicated fireplace ignition sequence: fires attempt #1 immediately, then
+ * schedules remaining attempts spaced by `intervalSec` (default: 2 attempts, 45s apart).
+ * All pending follow-ups are automatically cancelled if the fireplace is turned off.
+ */
+export async function igniteFireplace({
+  attempts = DEFAULT_FIREPLACE_ATTEMPTS,
+  intervalSec = null,
+} = {}) {
+  if (!isTuyaConfigured()) {
+    return { ok: false, error: "Tuya לא מוגדר ב-.env." };
+  }
+  const state = await ensureTuyaLoaded();
+  const matched = state.scenes.find((s) => isFireplaceTurnOnScene(s.name));
+  if (!matched) {
+    return {
+      ok: false,
+      error: "לא נמצא תרחיש 'Turn on fireplace' ב-Tuya.",
+      availableScenes: state.scenes.map((s) => ({
+        sceneId: s.sceneId,
+        name: s.name,
+      })),
+    };
+  }
+
+  const safeAttempts = Math.min(
+    5,
+    Math.max(1, Math.round(Number(attempts) || DEFAULT_FIREPLACE_ATTEMPTS))
+  );
+  const safeInterval =
+    intervalSec !== null && intervalSec !== undefined && Number(intervalSec) >= 0
+      ? Math.min(180, Math.round(Number(intervalSec)))
+      : getFireplaceIntervalSec();
+
+  cancelPendingFireplaceIgnition();
+
+  // Attempt #1 immediately
+  await triggerMatchedSceneOnce(matched);
+
+  const offsetsSec = buildFollowUpOffsetsSec(safeAttempts, safeInterval);
+  const timers = [];
+
+  offsetsSec.forEach((delaySec, idx) => {
+    const attemptNum = idx + 2;
+    const timer = setTimeout(async () => {
+      const current = pendingFollowUpTimers.get("fireplace_on") || [];
+      const remaining = current.filter((t) => t !== timer);
+      if (remaining.length > 0) {
+        pendingFollowUpTimers.set("fireplace_on", remaining);
+      } else {
+        pendingFollowUpTimers.delete("fireplace_on");
+      }
+
+      try {
+        await triggerMatchedSceneOnce(matched);
+        console.log(
+          `Fireplace ignition attempt ${attemptNum}/${safeAttempts} sent (+${delaySec}s).`
+        );
+      } catch (err) {
+        console.error(
+          `Fireplace ignition attempt ${attemptNum}/${safeAttempts} failed:`,
+          err.message
+        );
+      }
+    }, delaySec * 1000);
+
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+    timers.push(timer);
+  });
+
+  if (timers.length > 0) {
+    pendingFollowUpTimers.set("fireplace_on", timers);
+  }
+
+  return {
+    ok: true,
+    triggered: matched.name,
+    sceneId: matched.sceneId,
+    homeName: matched.homeName,
+    attempts: safeAttempts,
+    intervalSec: safeInterval,
+    scheduledFollowUpOffsetsSec: offsetsSec,
+    note:
+      offsetsSec.length > 0
+        ? `Sent attempt 1/${safeAttempts} now; scheduled ${offsetsSec.length} follow-up ignition pulse(s) at +${offsetsSec.join("s, +")}s (auto-cancelled if turned off).`
+        : "Sent single ignition pulse.",
+  };
+}
+
 /**
  * Triggers a Tuya Tap-to-Run Scene by scene_id or fuzzy name match.
  * Supports optional repeat `times` (1-5) for step controls like temperature/fan speed.
  */
-export async function triggerTuyaScene(sceneQuery, { times = 1 } = {}) {
+export async function triggerTuyaScene(
+  sceneQuery,
+  { times = null, intervalSec = null } = {}
+) {
   if (!isTuyaConfigured()) {
     return { ok: false, error: "Tuya לא מוגדר ב-.env." };
   }
@@ -465,64 +590,33 @@ export async function triggerTuyaScene(sceneQuery, { times = 1 } = {}) {
     };
   }
 
-  const repeat = Math.min(5, Math.max(1, Math.round(Number(times) || 1)));
-  const triggerOnce = async () => {
-    if (matched.apiVersion === "v1") {
-      await tuyaRequest(
-        "POST",
-        `/v1.0/homes/${encodeURIComponent(matched.homeId)}/scenes/${encodeURIComponent(
-          matched.sceneId
-        )}/trigger`
-      );
-    } else {
-      await tuyaRequest(
-        "POST",
-        `/v2.0/cloud/scene/rule/${encodeURIComponent(matched.sceneId)}/actions/trigger`
-      );
-    }
-  };
+  // Fireplace Turn-On always uses the configurable spaced ignition sequence (default 2x, 45s apart)
+  if (isFireplaceTurnOnScene(matched.name)) {
+    return await igniteFireplace({
+      attempts: times !== null && Number(times) > 0 ? Number(times) : DEFAULT_FIREPLACE_ATTEMPTS,
+      intervalSec,
+    });
+  }
 
+  const repeat = Math.min(5, Math.max(1, Math.round(Number(times) || 1)));
   for (let i = 0; i < repeat; i++) {
-    await triggerOnce();
+    await triggerMatchedSceneOnce(matched);
     if (i + 1 < repeat) {
       await new Promise((r) => setTimeout(r, 650));
     }
   }
 
-  // Safety: turning off the fireplace cancels any pending 30s second-ignition timer
+  // Safety: turning off the fireplace cancels any pending follow-up ignition timers
   if (isFireplaceTurnOffScene(matched.name)) {
-    const cancelledPending = cancelPendingFireplaceIgnition();
+    const cancelledPendingAttempts = cancelPendingFireplaceIgnition();
     return {
       ok: true,
       triggered: matched.name,
       sceneId: matched.sceneId,
       times: repeat,
       homeName: matched.homeName,
-      ...(cancelledPending ? { cancelledPendingSecondIgnition: true } : {}),
+      ...(cancelledPendingAttempts > 0 ? { cancelledPendingAttempts } : {}),
     };
-  }
-
-  // Fireplace ignition rule: send a second pulse automatically after 30s (non-blocking)
-  const secondDelaySec = getFireplaceSecondTriggerSec();
-  let followUpScheduledInSec = 0;
-  if (isFireplaceTurnOnScene(matched.name) && secondDelaySec > 0 && repeat === 1) {
-    cancelPendingFireplaceIgnition();
-    followUpScheduledInSec = secondDelaySec;
-    const timer = setTimeout(async () => {
-      pendingFollowUpTimers.delete("fireplace_on");
-      try {
-        await triggerOnce();
-        console.log(
-          `Fireplace follow-up ignition trigger sent after ${secondDelaySec}s (${matched.name}).`
-        );
-      } catch (err) {
-        console.error("Fireplace follow-up ignition trigger failed:", err.message);
-      }
-    }, secondDelaySec * 1000);
-    if (typeof timer.unref === "function") {
-      timer.unref();
-    }
-    pendingFollowUpTimers.set("fireplace_on", timer);
   }
 
   return {
@@ -531,12 +625,6 @@ export async function triggerTuyaScene(sceneQuery, { times = 1 } = {}) {
     sceneId: matched.sceneId,
     times: repeat,
     homeName: matched.homeName,
-    ...(followUpScheduledInSec > 0
-      ? {
-          followUpScheduledInSec,
-          note: `A second automatic ignition trigger is scheduled in ${followUpScheduledInSec} seconds (cancelled automatically if fireplace is turned off first).`,
-        }
-      : {}),
   };
 }
 

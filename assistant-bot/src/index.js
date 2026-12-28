@@ -64,6 +64,7 @@ import {
   listCalendars,
 } from "./calendar.js";
 import {
+  controlShellyDevice,
   discoverShellyDevices,
   formatHomeStatusMarkdown,
   getShellyLiveStatus,
@@ -73,6 +74,7 @@ import {
   isTuyaConfigured,
   loadSavedTuyaState,
   syncTuyaDevices,
+  triggerTuyaScene,
 } from "./tuya.js";
 import { getGoogleAuthMode } from "./googleAuth.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
@@ -299,7 +301,10 @@ bot.command("reminders", async (ctx) => {
     return;
   }
   const list = items
-    .map((r, i) => `${i + 1}. ⏰ ${formatLocalDateTime(r.dueAtIso)} — ${r.text}`)
+    .map((r, i) => {
+      const icon = r.action ? "⚡" : "⏰";
+      return `${i + 1}. ${icon} ${formatLocalDateTime(r.dueAtIso)} — ${r.text}`;
+    })
     .join("\n");
   await sendLongReply(
     ctx,
@@ -1052,7 +1057,17 @@ bot.on("message", async (ctx) => {
       if (err?.status === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(errText)) {
         recordRateLimit(state);
         await ctx.reply(
-          "הגענו כרגע למגבלת הקצב/הקצבה של המודל (429). אפשר להמתין דקה או להחליף מודל עם /model flash"
+          "הגענו כרגע למגבלת הקצב/הקצבה של המודל (429). אפשר להמתין דקה או להחליף מודל עם /model lite"
+        );
+        return;
+      }
+      if (
+        err?.name === "AbortError" ||
+        err?.name === "TimeoutError" ||
+        /fetch failed|Headers Timeout|UND_ERR_HEADERS_TIMEOUT|timed out/i.test(errText)
+      ) {
+        await ctx.reply(
+          "⏱️ שרתי Gemini לא הגיבו בזמן (עומס זמני). העברתי את המודל האיטי להשהיה קצרה — נסו לשלוח שוב עכשיו!"
         );
         return;
       }
@@ -1075,8 +1090,24 @@ const shutdown = () => {
 process.once("SIGINT", shutdown);
 process.once("SIGTERM", shutdown);
 
+async function executeScheduledReminderAction(action) {
+  if (!action || !action.type) {
+    return { ok: false, error: "Invalid scheduled action payload." };
+  }
+  if (action.type === "shelly_control") {
+    return await controlShellyDevice(action.params || {});
+  }
+  if (action.type === "tuya_run_scene") {
+    const p = action.params || {};
+    return await triggerTuyaScene(String(p.sceneQuery || ""), {
+      times: p.times ? Number(p.times) : 1,
+    });
+  }
+  return { ok: false, error: `Unknown scheduled action type: ${action.type}` };
+}
+
 console.log("Starting assistant-bot...");
-startReminderLoop(bot);
+startReminderLoop(bot, executeScheduledReminderAction);
 startJobsLoop(bot, runScheduledAgentJob);
 bot.start({
   onStart: (botInfo) => {

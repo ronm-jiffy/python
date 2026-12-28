@@ -60,7 +60,7 @@ export function listChatReminders(chatId) {
     .sort((a, b) => Date.parse(a.dueAtIso) - Date.parse(b.dueAtIso));
 }
 
-export function addReminder(chatId, text, dueAtIso, author = "") {
+export function addReminder(chatId, text, dueAtIso, author = "", extra = {}) {
   const ts = Date.parse(dueAtIso);
   if (Number.isNaN(ts)) {
     throw new Error("Invalid due_at_iso timestamp format.");
@@ -76,6 +76,7 @@ export function addReminder(chatId, text, dueAtIso, author = "") {
     text: text.trim(),
     dueAtIso: new Date(ts).toISOString(),
     author,
+    ...(extra?.action ? { action: extra.action } : {}),
     createdAt: new Date().toISOString(),
   };
   all.push(reminder);
@@ -116,12 +117,33 @@ export function popDueReminders() {
   return due;
 }
 
-export function startReminderLoop(bot) {
+export function startReminderLoop(bot, actionExecutor = null) {
   const check = async () => {
     try {
       const due = popDueReminders();
       for (const r of due) {
         const who = r.author ? ` (נקבע ע״י ${r.author})` : "";
+        if (r.action && typeof actionExecutor === "function") {
+          try {
+            const res = await actionExecutor(r.action);
+            const ok = res?.ok !== false;
+            const statusMsg = ok
+              ? `⚡ **בוצעה פעולה מתוזמנת**${who}:\n${r.text}`
+              : `⚠️ **פעולה מתוזמנת נכשלה**${who}:\n${r.text}\n(${res?.error || "שגיאה לא ידועה"})`;
+            await sendFormattedMarkdown(
+              (chunk, opts) => bot.api.sendMessage(r.chatId, chunk, opts),
+              statusMsg
+            );
+          } catch (err) {
+            console.error(`Failed scheduled action ${r.id}:`, err.message);
+            await sendFormattedMarkdown(
+              (chunk, opts) => bot.api.sendMessage(r.chatId, chunk, opts),
+              `⚠️ **שגיאה בפעולה מתוזמנת**${who}:\n${r.text}\n(${err.message})`
+            ).catch(() => {});
+          }
+          continue;
+        }
+
         try {
           await sendFormattedMarkdown(
             (chunk, opts) => bot.api.sendMessage(r.chatId, chunk, opts),
