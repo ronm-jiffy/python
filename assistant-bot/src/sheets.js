@@ -1,28 +1,21 @@
-import fs from "node:fs";
-import { GoogleAuth } from "google-auth-library";
+import {
+  getServiceAccountEmail,
+  googleApiRequest,
+  isGoogleConfigured,
+} from "./googleAuth.js";
+import {
+  createDriveFile,
+  getConfiguredShareEmails,
+  MIME_SHEET,
+  shareFileWithEmails,
+} from "./googleDrive.js";
 
-const SA_FILE =
-  process.env.GOOGLE_SERVICE_ACCOUNT_FILE || "/app/secrets/google-sa.json";
-const SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets";
 const SHEETS_BASE = "https://sheets.googleapis.com/v4/spreadsheets";
 
-let authClient = null;
-let cachedEmail = null;
+export { getServiceAccountEmail };
 
 export function isSheetsConfigured() {
-  return fs.existsSync(SA_FILE);
-}
-
-export function getServiceAccountEmail() {
-  if (cachedEmail) return cachedEmail;
-  if (!isSheetsConfigured()) return null;
-  try {
-    const json = JSON.parse(fs.readFileSync(SA_FILE, "utf8"));
-    cachedEmail = json.client_email || null;
-    return cachedEmail;
-  } catch {
-    return null;
-  }
+  return isGoogleConfigured();
 }
 
 export function extractSpreadsheetId(input) {
@@ -34,59 +27,106 @@ export function extractSpreadsheetId(input) {
   return null;
 }
 
-async function getAccessToken() {
-  if (!isSheetsConfigured()) {
-    throw new Error(
-      "Google Sheets Service Account file is not configured on the server."
-    );
-  }
-  if (!authClient) {
-    authClient = new GoogleAuth({
-      keyFile: SA_FILE,
-      scopes: [SHEETS_SCOPE],
-    });
-  }
-  const client = await authClient.getClient();
-  const tokenRes = await client.getAccessToken();
-  const token = typeof tokenRes === "string" ? tokenRes : tokenRes?.token;
-  if (!token) {
-    throw new Error("Failed to obtain Google Sheets access token.");
-  }
-  return token;
-}
-
-async function sheetsRequest(url, options = {}) {
-  const token = await getAccessToken();
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
-    signal: AbortSignal.timeout(12000),
-  });
-
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg = body?.error?.message || `HTTP ${res.status}`;
-    throw new Error(`Google Sheets API error: ${msg}`);
-  }
-  return body;
-}
-
 export async function getSpreadsheetInfo(spreadsheetId) {
   const url = `${SHEETS_BASE}/${encodeURIComponent(
     spreadsheetId
   )}?fields=properties.title,sheets.properties(title,sheetId,gridProperties)`;
-  const data = await sheetsRequest(url);
+  const data = await googleApiRequest(url);
   return {
+    spreadsheetId,
     title: data.properties?.title || "",
+    url: `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
     sheets: (data.sheets || []).map((s) => ({
       title: s.properties?.title,
+      sheetId: s.properties?.sheetId,
       rows: s.properties?.gridProperties?.rowCount,
       cols: s.properties?.gridProperties?.columnCount,
     })),
+  };
+}
+
+export async function createSpreadsheet({
+  title,
+  tabs = [],
+  initialRows = null,
+  shareWith = [],
+} = {}) {
+  const cleanTitle = String(title || "").trim();
+  if (!cleanTitle) {
+    throw new Error("Spreadsheet title cannot be empty.");
+  }
+
+  // Create directly inside the project Drive folder (`antigravity/assistant-bot`)
+  const created = await createDriveFile({
+    name: cleanTitle,
+    mimeType: MIME_SHEET,
+  });
+
+  const cleanTabs = (Array.isArray(tabs) ? tabs : [])
+    .map((t) => String(t || "").trim())
+    .filter(Boolean);
+
+  let firstTabName = "Sheet1";
+  const info = await getSpreadsheetInfo(created.id);
+  const defaultSheet = info.sheets[0];
+  if (defaultSheet?.title) {
+    firstTabName = defaultSheet.title;
+  }
+
+  if (cleanTabs.length > 0) {
+    const requests = [];
+    if (defaultSheet && cleanTabs[0] !== defaultSheet.title) {
+      requests.push({
+        updateSheetProperties: {
+          properties: {
+            sheetId: defaultSheet.sheetId,
+            title: cleanTabs[0],
+          },
+          fields: "title",
+        },
+      });
+    }
+    firstTabName = cleanTabs[0];
+
+    for (let i = 1; i < cleanTabs.length; i++) {
+      requests.push({
+        addSheet: {
+          properties: { title: cleanTabs[i] },
+        },
+      });
+    }
+
+    if (requests.length > 0) {
+      await googleApiRequest(
+        `${SHEETS_BASE}/${encodeURIComponent(created.id)}:batchUpdate`,
+        {
+          method: "POST",
+          body: JSON.stringify({ requests }),
+        }
+      );
+    }
+  }
+
+  if (Array.isArray(initialRows) && initialRows.length > 0) {
+    await appendSheetRows(created.id, firstTabName, initialRows);
+  }
+
+  const emails = [
+    ...getConfiguredShareEmails(),
+    ...(Array.isArray(shareWith) ? shareWith : []),
+  ];
+  const shareRes =
+    emails.length > 0
+      ? await shareFileWithEmails(created.id, emails)
+      : { shared: [] };
+
+  return {
+    spreadsheetId: created.id,
+    title: created.name,
+    url: `https://docs.google.com/spreadsheets/d/${created.id}/edit`,
+    folderPath: created.folderPath,
+    tabs: cleanTabs.length > 0 ? cleanTabs : [firstTabName],
+    sharedWith: shareRes.shared,
   };
 }
 
@@ -95,7 +135,7 @@ export async function readSheetRange(spreadsheetId, range) {
   const url = `${SHEETS_BASE}/${encodeURIComponent(
     spreadsheetId
   )}/values/${encodedRange}`;
-  const data = await sheetsRequest(url);
+  const data = await googleApiRequest(url);
   return {
     range: data.range,
     values: data.values || [],
@@ -107,7 +147,7 @@ export async function appendSheetRows(spreadsheetId, sheetNameOrRange, rows) {
   const url = `${SHEETS_BASE}/${encodeURIComponent(
     spreadsheetId
   )}/values/${encodedRange}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`;
-  const data = await sheetsRequest(url, {
+  const data = await googleApiRequest(url, {
     method: "POST",
     body: JSON.stringify({ values: rows }),
   });
@@ -122,7 +162,7 @@ export async function updateSheetRange(spreadsheetId, range, values) {
   const url = `${SHEETS_BASE}/${encodeURIComponent(
     spreadsheetId
   )}/values/${encodedRange}?valueInputOption=USER_ENTERED`;
-  const data = await sheetsRequest(url, {
+  const data = await googleApiRequest(url, {
     method: "PUT",
     body: JSON.stringify({ values }),
   });
@@ -139,7 +179,7 @@ export async function addSheetTab(spreadsheetId, title) {
     throw new Error("Tab title cannot be empty.");
   }
   const url = `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`;
-  const data = await sheetsRequest(url, {
+  const data = await googleApiRequest(url, {
     method: "POST",
     body: JSON.stringify({
       requests: [

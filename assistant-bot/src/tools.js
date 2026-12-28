@@ -1,21 +1,51 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 import { Type } from "@google/genai";
-import { addNote, deleteNoteByIndex } from "./storage.js";
+import {
+  addNote,
+  deleteNoteByIndex,
+  readKnowledgeFile,
+  rememberLinkedFile,
+} from "./storage.js";
+import { DEFAULT_LOCATION, getWeatherForecast } from "./weather.js";
 import {
   addReminder,
   cancelChatReminderByIndex,
   formatLocalDateTime,
   listChatReminders,
 } from "./reminders.js";
+import { getGoogleAuthMode, isGoogleConfigured } from "./googleAuth.js";
+import {
+  getProjectFolderDisplayPath,
+  listProjectFiles,
+} from "./googleDrive.js";
 import {
   addSheetTab,
   appendSheetRows,
+  createSpreadsheet,
+  extractSpreadsheetId,
   getSpreadsheetInfo,
   isSheetsConfigured,
   readSheetRange,
   updateSheetRange,
 } from "./sheets.js";
+import {
+  appendToDocument,
+  createDocument,
+  extractDocId,
+  isDocsConfigured,
+  readDocument,
+  replaceTextInDocument,
+} from "./docs.js";
+import {
+  createCalendarEvent,
+  DEFAULT_CALENDAR_ID,
+  deleteCalendarEvent,
+  isCalendarConfigured,
+  listCalendarEvents,
+  listCalendars,
+  updateCalendarEvent,
+} from "./calendar.js";
 import {
   addWatchedGroupsToChat,
   ensureChatWhatsAppConfig,
@@ -25,6 +55,7 @@ import {
   removeWatchedGroupsByIds,
   searchAllActiveGroupsByKeyword,
   searchWatchedWhatsAppMessages,
+  WHATSAPP_SUMMARY_FORMAT_GUIDE,
 } from "./whatsapp.js";
 
 const FETCH_TIMEOUT_MS = 10000;
@@ -34,7 +65,7 @@ export const TOOL_DECLARATIONS = [
   {
     name: "web_search",
     description:
-      "Search the live web for up-to-date information such as restaurants, attractions, opening hours, car rental tips, prices, weather, or travel advice.",
+      "Search the live web for up-to-date information such as restaurants, attractions, opening hours, car rental tips, prices, or travel advice. For weather forecasts, always prefer the dedicated get_weather tool instead.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -44,6 +75,33 @@ export const TOOL_DECLARATIONS = [
         },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "get_weather",
+    description: `Get structured, reliable current weather and hourly/daily forecast (temperature, rain mm, rain probability %, wind, weather condition) powered by Open-Meteo. Defaults to ${DEFAULT_LOCATION} if no location is specified.`,
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        location: {
+          type: Type.STRING,
+          description: `City or town name in Hebrew or English (e.g. 'פרדס חנה-כרכור', 'תל אביב', 'פראג'). Leave empty to use the default location (${DEFAULT_LOCATION}).`,
+        },
+        location_en: {
+          type: Type.STRING,
+          description:
+            "Optional English transliteration/name of the location (e.g. 'Prague', 'Pardes Hanna-Karkur') to guarantee accurate geocoding for less common places.",
+        },
+        days: {
+          type: Type.INTEGER,
+          description: "Number of forecast days to return (1 to 14, default 5).",
+        },
+        include_hourly: {
+          type: Type.BOOLEAN,
+          description:
+            "Include hour-by-hour forecast for the next 48 hours (default true; great for checking rain timing today/tomorrow).",
+        },
+      },
     },
   },
   {
@@ -59,6 +117,31 @@ export const TOOL_DECLARATIONS = [
         },
       },
       required: ["url"],
+    },
+  },
+  {
+    name: "read_knowledge_file",
+    description:
+      "Read or search an uploaded knowledge file (.txt/.md/.csv/.json) stored in this chat's permanent memory. Use whenever the user's question may relate to one of the files listed under Uploaded Knowledge Files.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        file_name: {
+          type: Type.STRING,
+          description: "Exact or partial file name from the Uploaded Knowledge Files list.",
+        },
+        query: {
+          type: Type.STRING,
+          description:
+            "Optional keyword or phrase to search inside the file and return matching excerpts with context (recommended for large files).",
+        },
+        offset: {
+          type: Type.INTEGER,
+          description:
+            "Optional character offset when paginating through a large file without a query (default 0).",
+        },
+      },
+      required: ["file_name"],
     },
   },
   {
@@ -135,24 +218,80 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
-    name: "sheet_get_info",
+    name: "drive_list_files",
     description:
-      "Get the title and list of tab/sheet names of the Google Sheet linked to this chat.",
+      "List Google Docs and Google Sheets inside the bot's Drive project folder (antigravity/assistant-bot), along with files linked to this chat. Use when the user wants to find an existing Doc or Sheet.",
     parameters: {
       type: Type.OBJECT,
-      properties: {},
+      properties: {
+        type: {
+          type: Type.STRING,
+          description: "Filter by file type: 'all' (default), 'sheet', or 'doc'.",
+        },
+        query: {
+          type: Type.STRING,
+          description: "Optional substring to filter by file title.",
+        },
+      },
+    },
+  },
+  {
+    name: "sheet_create",
+    description:
+      "Create a brand-new Google Sheet automatically inside the Drive folder antigravity/assistant-bot, optionally with custom tab names and initial rows (e.g. header row + data), and link it to this chat.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: "Title of the new Google Sheet (e.g. 'תקציב טיול פראג').",
+        },
+        tabs: {
+          type: Type.ARRAY,
+          description: "Optional list of tab/worksheet names to create.",
+          items: { type: Type.STRING },
+        },
+        initial_rows: {
+          type: Type.ARRAY,
+          description:
+            "Optional 2D array of initial rows (header + data) to populate into the first tab.",
+          items: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+          },
+        },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    name: "sheet_get_info",
+    description:
+      "Get the title and list of tab/sheet names of the active Google Sheet linked to this chat (or a specific spreadsheet_id).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        spreadsheet_id: {
+          type: Type.STRING,
+          description: "Optional Google Spreadsheet ID or URL. Omit to use the chat's linked Sheet.",
+        },
+      },
     },
   },
   {
     name: "sheet_read",
     description:
-      "Read rows/cells from the Google Sheet linked to this chat (e.g. range 'Sheet1!A1:G100' or just a tab name like 'מלונות').",
+      "Read rows/cells from a Google Sheet (e.g. range 'Sheet1!A1:G100' or just a tab name like 'מלונות'). Defaults to the chat's linked Sheet.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         range: {
           type: Type.STRING,
           description: "A1 notation range or tab name to read.",
+        },
+        spreadsheet_id: {
+          type: Type.STRING,
+          description: "Optional Google Spreadsheet ID or URL. Omit to use the chat's linked Sheet.",
         },
       },
       required: ["range"],
@@ -161,7 +300,7 @@ export const TOOL_DECLARATIONS = [
   {
     name: "sheet_append_rows",
     description:
-      "Append one or more new rows to a tab in the Google Sheet linked to this chat.",
+      "Append one or more new rows to a tab in a Google Sheet. Defaults to the chat's linked Sheet.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -177,6 +316,10 @@ export const TOOL_DECLARATIONS = [
             items: { type: Type.STRING },
           },
         },
+        spreadsheet_id: {
+          type: Type.STRING,
+          description: "Optional Google Spreadsheet ID or URL. Omit to use the chat's linked Sheet.",
+        },
       },
       required: ["sheet_name", "rows"],
     },
@@ -184,7 +327,7 @@ export const TOOL_DECLARATIONS = [
   {
     name: "sheet_update_range",
     description:
-      "Update specific cells/range in the Google Sheet linked to this chat.",
+      "Update specific cells/range in a Google Sheet. Defaults to the chat's linked Sheet.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -200,6 +343,10 @@ export const TOOL_DECLARATIONS = [
             items: { type: Type.STRING },
           },
         },
+        spreadsheet_id: {
+          type: Type.STRING,
+          description: "Optional Google Spreadsheet ID or URL. Omit to use the chat's linked Sheet.",
+        },
       },
       required: ["range", "values"],
     },
@@ -207,7 +354,7 @@ export const TOOL_DECLARATIONS = [
   {
     name: "sheet_add_tab",
     description:
-      "Create a new tab (worksheet) with the given title inside the Google Sheet linked to this chat.",
+      "Create a new tab (worksheet) with the given title inside a Google Sheet. Defaults to the chat's linked Sheet.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -215,14 +362,223 @@ export const TOOL_DECLARATIONS = [
           type: Type.STRING,
           description: "Name of the new tab to create (e.g. 'מסעדות', 'רכב', 'תקציב').",
         },
+        spreadsheet_id: {
+          type: Type.STRING,
+          description: "Optional Google Spreadsheet ID or URL. Omit to use the chat's linked Sheet.",
+        },
       },
       required: ["title"],
     },
   },
   {
+    name: "doc_create",
+    description:
+      "Create a new Google Doc automatically inside the Drive folder antigravity/assistant-bot, optionally with initial text content, and link it to this chat.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: {
+          type: Type.STRING,
+          description: "Title of the new Google Doc (e.g. 'מסלול טיול לפראג').",
+        },
+        content: {
+          type: Type.STRING,
+          description: "Optional initial plain-text content to write into the new document.",
+        },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    name: "doc_read",
+    description:
+      "Read the text content of a Google Doc. Defaults to the chat's linked Google Doc if document_id is omitted.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        document_id: {
+          type: Type.STRING,
+          description: "Optional Google Doc ID or URL. Omit to use the chat's linked Doc.",
+        },
+      },
+    },
+  },
+  {
+    name: "doc_append",
+    description:
+      "Append new text/paragraphs to the end of a Google Doc. Defaults to the chat's linked Google Doc if document_id is omitted.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        text: {
+          type: Type.STRING,
+          description: "Text to append to the end of the document.",
+        },
+        document_id: {
+          type: Type.STRING,
+          description: "Optional Google Doc ID or URL. Omit to use the chat's linked Doc.",
+        },
+      },
+      required: ["text"],
+    },
+  },
+  {
+    name: "doc_replace_text",
+    description:
+      "Find and replace text across a Google Doc. Defaults to the chat's linked Google Doc if document_id is omitted.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        find_text: {
+          type: Type.STRING,
+          description: "Exact text to find.",
+        },
+        replace_text: {
+          type: Type.STRING,
+          description: "Replacement text.",
+        },
+        match_case: {
+          type: Type.BOOLEAN,
+          description: "Case-sensitive search (default false).",
+        },
+        document_id: {
+          type: Type.STRING,
+          description: "Optional Google Doc ID or URL. Omit to use the chat's linked Doc.",
+        },
+      },
+      required: ["find_text", "replace_text"],
+    },
+  },
+  {
+    name: "calendar_list_calendars",
+    description:
+      "List all Google Calendars accessible to the user (e.g. primary personal calendar, shared family calendar, kids' schedules) along with their IDs.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "calendar_list_events",
+    description:
+      "List or search upcoming Google Calendar events within a date range (defaults to the next 7 days in Asia/Jerusalem).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        days: {
+          type: Type.INTEGER,
+          description: "Number of days ahead to fetch when time_max_iso is omitted (1 to 90, default 7).",
+        },
+        time_min_iso: {
+          type: Type.STRING,
+          description: "Optional ISO-8601 start timestamp with timezone offset (e.g. '2026-12-28T00:00:00+02:00').",
+        },
+        time_max_iso: {
+          type: Type.STRING,
+          description: "Optional ISO-8601 end timestamp with timezone offset.",
+        },
+        query: {
+          type: Type.STRING,
+          description: "Optional search keyword to filter events by title, description, or location.",
+        },
+        calendar_id: {
+          type: Type.STRING,
+          description: "Optional Google Calendar ID (defaults to this chat's calendar or 'primary').",
+        },
+      },
+    },
+  },
+  {
+    name: "calendar_create_event",
+    description:
+      "Create a new Google Calendar event (timed or all-day). Supports location, description, and optional attendee emails.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        summary: {
+          type: Type.STRING,
+          description: "Event title (e.g. 'מסיבת חנוכה בגן' or 'תור לרופא שיניים').",
+        },
+        start_iso: {
+          type: Type.STRING,
+          description:
+            "Start timestamp in ISO-8601 with timezone offset (e.g. '2026-12-30T17:00:00+02:00') or YYYY-MM-DD for all-day events.",
+        },
+        end_iso: {
+          type: Type.STRING,
+          description:
+            "Optional end timestamp in ISO-8601 (defaults to 1 hour after start for timed events, or next day for all-day events).",
+        },
+        all_day: {
+          type: Type.BOOLEAN,
+          description: "Set true for all-day events (default false).",
+        },
+        location: {
+          type: Type.STRING,
+          description: "Optional address or place name.",
+        },
+        description: {
+          type: Type.STRING,
+          description: "Optional event notes/details.",
+        },
+        attendees: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description: "Optional list of guest email addresses to invite.",
+        },
+        calendar_id: {
+          type: Type.STRING,
+          description: "Optional Google Calendar ID (defaults to this chat's calendar or 'primary').",
+        },
+      },
+      required: ["summary", "start_iso"],
+    },
+  },
+  {
+    name: "calendar_update_event",
+    description:
+      "Update an existing Google Calendar event by event_id (get the event_id first via calendar_list_events).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        event_id: {
+          type: Type.STRING,
+          description: "Google Calendar event ID to update.",
+        },
+        summary: { type: Type.STRING, description: "Updated title." },
+        start_iso: { type: Type.STRING, description: "Updated start ISO timestamp or YYYY-MM-DD." },
+        end_iso: { type: Type.STRING, description: "Updated end ISO timestamp or YYYY-MM-DD." },
+        all_day: { type: Type.BOOLEAN, description: "True if updated event is all-day." },
+        location: { type: Type.STRING, description: "Updated location." },
+        description: { type: Type.STRING, description: "Updated description." },
+        calendar_id: { type: Type.STRING, description: "Optional Google Calendar ID." },
+      },
+      required: ["event_id"],
+    },
+  },
+  {
+    name: "calendar_delete_event",
+    description:
+      "Delete a Google Calendar event by event_id (get the event_id first via calendar_list_events).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        event_id: {
+          type: Type.STRING,
+          description: "Google Calendar event ID to delete.",
+        },
+        calendar_id: {
+          type: Type.STRING,
+          description: "Optional Google Calendar ID.",
+        },
+      },
+      required: ["event_id"],
+    },
+  },
+  {
     name: "whatsapp_digest",
     description:
-      "Fetch all new messages from the watched WhatsApp groups since the last summary (or for the last N hours if hours_override is specified), and advance the checkpoint. When summarizing the returned messages, filter out small talk and list only important things to remember with: Group Name, Who it is about, and What to remember/Message.",
+      "Fetch all new messages from the watched WhatsApp groups since the last summary (or for the last N hours if hours_override is specified), and advance the checkpoint. Always present the digest following the exact formatting instructions returned in `formatGuide` (grouped by child/category, `>` quote cards for urgent tasks, and `>>` collapsible block for low-priority chatter).",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -591,8 +947,23 @@ export async function executeToolCall(call, chatState, senderName) {
     if (name === "web_search") {
       return await runWebSearch(String(args.query || ""));
     }
+    if (name === "get_weather") {
+      return await getWeatherForecast({
+        location: args.location ? String(args.location) : "",
+        locationEn: args.location_en ? String(args.location_en) : "",
+        days: args.days ? Number(args.days) : 5,
+        includeHourly:
+          args.include_hourly === undefined ? true : Boolean(args.include_hourly),
+      });
+    }
     if (name === "fetch_url") {
       return await runFetchUrl(String(args.url || ""));
+    }
+    if (name === "read_knowledge_file") {
+      return readKnowledgeFile(chatState.chatId, String(args.file_name || ""), {
+        query: args.query ? String(args.query) : "",
+        offset: args.offset ? Number(args.offset) : 0,
+      });
     }
     if (name === "save_note") {
       const text = String(args.text || "").trim();
@@ -645,35 +1016,73 @@ export async function executeToolCall(call, chatState, senderName) {
         wasDueLocal: formatLocalDateTime(removed.dueAtIso),
       };
     }
+    if (name === "drive_list_files") {
+      if (!isGoogleConfigured()) {
+        return {
+          ok: false,
+          error:
+            "Google Drive/Workspace is not configured on the server yet. Run the OAuth2 setup script (secrets/google-oauth-token.json).",
+        };
+      }
+      const listed = await listProjectFiles({
+        type: args.type ? String(args.type) : "all",
+        query: args.query ? String(args.query) : "",
+      });
+      return {
+        ok: true,
+        authMode: getGoogleAuthMode(),
+        ...listed,
+        chatLinkedFiles: Array.isArray(chatState.linkedFiles)
+          ? chatState.linkedFiles
+          : [],
+      };
+    }
     if (name.startsWith("sheet_")) {
       if (!isSheetsConfigured()) {
         return {
           ok: false,
           error:
-            "Google Sheets is not configured on the server yet (missing Service Account JSON).",
+            "Google Sheets is not configured on the server yet (configure OAuth2 or Service Account).",
         };
       }
-      if (!chatState.sheetId) {
+      if (name === "sheet_create") {
+        const created = await createSpreadsheet({
+          title: String(args.title || ""),
+          tabs: Array.isArray(args.tabs) ? args.tabs : [],
+          initialRows: Array.isArray(args.initial_rows) ? args.initial_rows : null,
+        });
+        rememberLinkedFile(chatState, {
+          id: created.spreadsheetId,
+          title: created.title,
+          type: "sheet",
+          url: created.url,
+        });
+        return { ok: true, ...created };
+      }
+
+      const targetSheetId =
+        extractSpreadsheetId(args.spreadsheet_id) || chatState.sheetId;
+      if (!targetSheetId) {
         return {
           ok: false,
           error:
-            "No Google Sheet is linked to this chat yet. Ask the user to link one with /sheet <Google Sheets URL>.",
+            "No Google Sheet is linked to this chat yet. Create one with sheet_create or link an existing one with /sheet <Google Sheets URL>.",
         };
       }
       if (name === "sheet_get_info") {
-        return { ok: true, ...(await getSpreadsheetInfo(chatState.sheetId)) };
+        return { ok: true, ...(await getSpreadsheetInfo(targetSheetId)) };
       }
       if (name === "sheet_read") {
         return {
           ok: true,
-          ...(await readSheetRange(chatState.sheetId, String(args.range || "Sheet1"))),
+          ...(await readSheetRange(targetSheetId, String(args.range || "Sheet1"))),
         };
       }
       if (name === "sheet_append_rows") {
         return {
           ok: true,
           ...(await appendSheetRows(
-            chatState.sheetId,
+            targetSheetId,
             String(args.sheet_name || "Sheet1"),
             Array.isArray(args.rows) ? args.rows : []
           )),
@@ -683,7 +1092,7 @@ export async function executeToolCall(call, chatState, senderName) {
         return {
           ok: true,
           ...(await updateSheetRange(
-            chatState.sheetId,
+            targetSheetId,
             String(args.range || ""),
             Array.isArray(args.values) ? args.values : []
           )),
@@ -692,7 +1101,125 @@ export async function executeToolCall(call, chatState, senderName) {
       if (name === "sheet_add_tab") {
         return {
           ok: true,
-          ...(await addSheetTab(chatState.sheetId, String(args.title || ""))),
+          ...(await addSheetTab(targetSheetId, String(args.title || ""))),
+        };
+      }
+    }
+    if (name.startsWith("doc_")) {
+      if (!isDocsConfigured()) {
+        return {
+          ok: false,
+          error:
+            "Google Docs is not configured on the server yet. Run the OAuth2 setup script (secrets/google-oauth-token.json).",
+        };
+      }
+      if (name === "doc_create") {
+        const created = await createDocument({
+          title: String(args.title || ""),
+          initialContent: args.content ? String(args.content) : "",
+        });
+        rememberLinkedFile(chatState, {
+          id: created.documentId,
+          title: created.title,
+          type: "doc",
+          url: created.url,
+        });
+        return { ok: true, ...created };
+      }
+
+      const targetDocId = extractDocId(args.document_id) || chatState.docId;
+      if (!targetDocId) {
+        return {
+          ok: false,
+          error: `No Google Doc is linked to this chat yet. Create one with doc_create (stored in ${getProjectFolderDisplayPath()}) or link one with /doc <Google Docs URL>.`,
+        };
+      }
+      if (name === "doc_read") {
+        return { ok: true, ...(await readDocument(targetDocId)) };
+      }
+      if (name === "doc_append") {
+        return {
+          ok: true,
+          ...(await appendToDocument(targetDocId, String(args.text || ""))),
+        };
+      }
+      if (name === "doc_replace_text") {
+        return {
+          ok: true,
+          ...(await replaceTextInDocument(
+            targetDocId,
+            String(args.find_text || ""),
+            String(args.replace_text ?? ""),
+            { matchCase: Boolean(args.match_case) }
+          )),
+        };
+      }
+    }
+    if (name.startsWith("calendar_")) {
+      if (!isCalendarConfigured()) {
+        return {
+          ok: false,
+          error:
+            "Google Calendar is not configured on the server yet (complete OAuth2 setup).",
+        };
+      }
+      const targetCalendarId =
+        (args.calendar_id ? String(args.calendar_id).trim() : "") ||
+        chatState.calendarId ||
+        DEFAULT_CALENDAR_ID;
+
+      if (name === "calendar_list_calendars") {
+        return { ok: true, ...(await listCalendars()) };
+      }
+      if (name === "calendar_list_events") {
+        return {
+          ok: true,
+          ...(await listCalendarEvents({
+            calendarId: targetCalendarId,
+            days: args.days ? Number(args.days) : 7,
+            timeMinIso: args.time_min_iso ? String(args.time_min_iso) : "",
+            timeMaxIso: args.time_max_iso ? String(args.time_max_iso) : "",
+            query: args.query ? String(args.query) : "",
+          })),
+        };
+      }
+      if (name === "calendar_create_event") {
+        return {
+          ok: true,
+          ...(await createCalendarEvent({
+            calendarId: targetCalendarId,
+            summary: String(args.summary || ""),
+            startIso: String(args.start_iso || ""),
+            endIso: args.end_iso ? String(args.end_iso) : "",
+            allDay: Boolean(args.all_day),
+            location: args.location ? String(args.location) : "",
+            description: args.description ? String(args.description) : "",
+            attendees: Array.isArray(args.attendees) ? args.attendees : [],
+          })),
+        };
+      }
+      if (name === "calendar_update_event") {
+        return {
+          ok: true,
+          ...(await updateCalendarEvent({
+            calendarId: targetCalendarId,
+            eventId: String(args.event_id || ""),
+            summary: args.summary,
+            startIso: args.start_iso,
+            endIso: args.end_iso,
+            allDay: args.all_day,
+            location: args.location,
+            description: args.description,
+          })),
+        };
+      }
+      if (name === "calendar_delete_event") {
+        return {
+          ok: true,
+          ...(await deleteCalendarEvent({
+            calendarId: targetCalendarId,
+            eventId: String(args.event_id || ""),
+          })),
         };
       }
     }
@@ -709,7 +1236,10 @@ export async function executeToolCall(call, chatState, senderName) {
       if (!hours) {
         markDigestCheckpoint(chatState, payload.nowUnixSec);
       }
-      return payload;
+      return {
+        ...payload,
+        formatGuide: WHATSAPP_SUMMARY_FORMAT_GUIDE,
+      };
     }
     if (name === "whatsapp_read_group") {
       return await searchWatchedWhatsAppMessages(chatState, {

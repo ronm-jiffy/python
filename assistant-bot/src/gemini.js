@@ -1,6 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
-import { loadKnowledgeText } from "./storage.js";
+import { listKnowledgeFiles } from "./storage.js";
 import { getNowLocalDescription } from "./reminders.js";
+import { DEFAULT_LOCATION } from "./weather.js";
+import { getProjectFolderDisplayPath } from "./googleDrive.js";
+import { WHATSAPP_SUMMARY_FORMAT_GUIDE } from "./whatsapp.js";
 import { executeToolCall, TOOL_DECLARATIONS } from "./tools.js";
 
 const apiKey = process.env.GEMINI_API_KEY;
@@ -67,13 +70,25 @@ function buildSystemInstruction(chatState) {
   const lines = [
     "You are a helpful, friendly, and organized personal & family AI assistant in a Telegram chat.",
     "Respond in the same language the user writes in (usually Hebrew). Be concise, practical, and easy to read on mobile.",
+    "Formatting: use standard Markdown (**bold**, *italic*, `code`, bullet lists, `>` for quote cards, `>>` for collapsible expandable quote blocks, and [descriptive links](https://...)). Do not emit raw HTML tags; the bot converts Markdown (including tables) into clean mobile-friendly Telegram HTML automatically.",
     "Multiple family members may participate in the same chat. User messages are prefixed with [Name]: so you know who is speaking.",
-    "You have live tools: web_search, fetch_url, save_note, delete_note, schedule_reminder, list_reminders, cancel_reminder, WhatsApp tools (whatsapp_list_all_groups, whatsapp_watch_groups, whatsapp_unwatch_groups, whatsapp_search_all_active_groups, whatsapp_digest, whatsapp_read_group), and Google Sheets tools (sheet_get_info, sheet_read, sheet_append_rows, sheet_update_range, sheet_add_tab).",
+    "You have live tools: web_search, fetch_url, get_weather, read_knowledge_file, save_note, delete_note, schedule_reminder, list_reminders, cancel_reminder, WhatsApp tools (whatsapp_list_all_groups, whatsapp_watch_groups, whatsapp_unwatch_groups, whatsapp_search_all_active_groups, whatsapp_digest, whatsapp_read_group), Google Drive/Sheets tools (drive_list_files, sheet_create, sheet_get_info, sheet_read, sheet_append_rows, sheet_update_range, sheet_add_tab), Google Docs tools (doc_create, doc_read, doc_append, doc_replace_text), and Google Calendar tools (calendar_list_calendars, calendar_list_events, calendar_create_event, calendar_update_event, calendar_delete_event).",
+    `Default weather location (when the user does not specify a city): ${DEFAULT_LOCATION}. Always use get_weather (not web_search) for weather questions.`,
+    `New Google Sheets and Docs are automatically created inside Google Drive folder: ${getProjectFolderDisplayPath()} and linked to this chat.`,
     "Each Telegram chat has its OWN separate WhatsApp watch-list. When the user asks to find or watch groups matching topics/classes (e.g. 'all groups related to B1, D2, or Yakinton'), call whatsapp_list_all_groups, match flexibly (ignoring punctuation/quotes/emojis), and either list them or call whatsapp_watch_groups if asked to watch them. When the user asks to find all active groups mentioning a person/keyword (e.g. 'Tzabar'), call whatsapp_search_all_active_groups.",
     `Current local date & time: ${getNowLocalDescription()}`,
     `Chat title: ${chatState.title || "Shared Chat"}`,
-    `Linked Google Sheet ID: ${chatState.sheetId || "(none linked yet)"}`,
+    `Active Google Sheet ID: ${chatState.sheetId || "(none linked yet)"}`,
+    `Active Google Doc ID: ${chatState.docId || "(none linked yet)"}`,
+    `Active Google Calendar ID: ${chatState.calendarId || "primary"}`,
   ];
+
+  if (Array.isArray(chatState.linkedFiles) && chatState.linkedFiles.length > 0) {
+    lines.push("\n=== Linked Google Workspace Files for This Chat ===");
+    for (const f of chatState.linkedFiles.slice(0, 10)) {
+      lines.push(`• [${f.type}] ${f.title} (id: ${f.id})`);
+    }
+  }
 
   if (chatState.topic) {
     lines.push(`Group topic / focus: ${chatState.topic}`);
@@ -87,12 +102,16 @@ function buildSystemInstruction(chatState) {
     });
   }
 
-  const knowledgeText = loadKnowledgeText(chatState.chatId);
-  if (knowledgeText) {
+  const knowledgeFiles = listKnowledgeFiles(chatState.chatId);
+  if (knowledgeFiles.length > 0) {
     lines.push(
-      "\n=== Uploaded Knowledge & Past Chat Exports for This Group ===",
-      knowledgeText
+      "\n=== Uploaded Knowledge Files for This Group (On-Demand) ===",
+      "These files are stored permanently for this chat. Call read_knowledge_file when the user's question may relate to them:"
     );
+    for (const f of knowledgeFiles) {
+      const previewPart = f.preview ? ` — "${f.preview}"` : "";
+      lines.push(`• ${f.name} (${f.sizeChars.toLocaleString("en-US")} chars)${previewPart}`);
+    }
   }
 
   return lines.join("\n");
@@ -258,18 +277,9 @@ export async function summarizeWhatsAppMessages(chatState, digestPayload) {
   const systemInstruction = [
     "אתה עוזר משפחתי חכם שמסכם הודעות חדשות מקבוצות וואטסאפ (גן, בית ספר, חוגים, משפחה).",
     `תאריך ושעה נוכחיים: ${getNowLocalDescription()}`,
-    "המטרה שלך: לסנן רעש מיותר (תודה, אימוג'ים, מדבקות, בדיחות סתמיות) ולהחזיר סיכום מועיל ומסודר בשני חלקים:",
+    "המטרה שלך: לסנן רעש מיותר (תודה, אימוג'ים, מדבקות, בדיחות סתמיות) ולהחזיר סיכום מועיל, נקי ומסודר לפי הכללים הבאים:",
     "",
-    "חלק 1 – ✅ דברים שצריך לזכור / לעשות (משימות, אירועים, בקשות, שינויים):",
-    "כולל: להביא חולצה לבנה/ציוד/אוכל/פירות לגן או לבי״ס, ארוחת ערב משפחתית, מפגשים, שינוי שעה של חוג/איסוף, תשלום, מסיבה, טיול, טופס, הודעות ממורה/גננת/מאמן, או כל תוכנית עתידית.",
-    "פורמט חובה לכל פריט בחלק 1:",
-    "• 📌 קבוצה: <שם הקבוצה>",
-    "  👤 בנוגע למי: <למי זה קשור – לפי תיאור הקבוצה ותוכן ההודעה>",
-    "  📝 מה צריך לזכור: <פירוט מדויק כולל תאריך/שעה אם צוין, ותמצית ההודעה>",
-    "(אם באמת אין אף משימה או אירוע בחלק 1, כתוב: 'אין כרגע משימות או אירועים מיוחדים.')",
-    "",
-    "חלק 2 – 💬 על מה דיברו בקצרה (עדכון כללי):",
-    "לכל קבוצה שהיו בה הודעות – שורה אחת קצרה שמסכמת על מה הייתה השיחה בגדול, כדי שההורים ירגישו שלא פספסו שום דבר חשוב.",
+    WHATSAPP_SUMMARY_FORMAT_GUIDE,
   ].join("\n");
 
   const blocks = digestPayload.groups.map((g) => {
@@ -286,7 +296,13 @@ export async function summarizeWhatsAppMessages(chatState, digestPayload) {
     return `${header}\n${msgs}`;
   });
 
-  const userPrompt = `להלן ההודעות החדשות מהקבוצות במעקב החל מ-${digestPayload.sinceLocal}:\n\n${blocks.join("\n\n")}`;
+  const userPrompt = [
+    `סטטיסטיקה: מאז ${digestPayload.sinceLocal} | ${digestPayload.activeGroupsCount} קבוצות פעילות | ${digestPayload.quietGroupsCount} קבוצות שקטות | ${digestPayload.totalMessages} הודעות סה״כ.`,
+    "",
+    "להלן ההודעות החדשות מהקבוצות במעקב:",
+    "",
+    blocks.join("\n\n"),
+  ].join("\n");
 
   const candidates = getCandidateModels(activeModel);
   let usedModel = candidates[0];

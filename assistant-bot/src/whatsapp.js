@@ -9,6 +9,30 @@ const WAHA_URL = (process.env.WAHA_URL || "http://waha:3000").replace(/\/+$/, ""
 const WAHA_API_KEY = process.env.WAHA_API_KEY || "";
 const SESSION_NAME = "default";
 
+/**
+ * Shared Option-2 mobile formatting guide (grouped by child/person + collapsible
+ * background block via `>>` -> `<blockquote expandable>`) used by both `/wa_summary`
+ * and natural-language `whatsapp_digest` calls so output is always consistent.
+ */
+export const WHATSAPP_SUMMARY_FORMAT_GUIDE = [
+  "פורמט חובה לסיכום וואטסאפ (קיבוץ לפי ילד/קטגוריה, קצר וקריא במובייל):",
+  "",
+  "1. שורת כותרת אחת בראש ההודעה:",
+  "📋 **סיכום וואטסאפ** · מאז <sinceLocal> (`<activeGroupsCount> פעילות` · `<quietGroupsCount> שקטות`)",
+  "",
+  "2. חלק ראשון — **🚨 דחוף / משימות לזכור** (מקובץ לפי ילד/אדם לפי תיאור הקבוצה ותוכן ההודעה, או 'כללי' אם לא משויך לילד):",
+  "כלול רק דברים שבאמת צריך לזכור או לפעול לגביהם: ציוד/חולצה/אוכל לגן או לבי״ס, איסוף מוקדם, שינוי שעה/ביטול שיעור או חוג, אירוע/מסיבה/טיול עתידי, תשלום, טופס, הודעה ממורה/גננת/מאמן.",
+  "הצג כל משימה ככרטיס ציטוט (`>` בתחילת כל שורה, עם שורה ריקה בין כרטיסים):",
+  "> 👤 **<שם הילד/הקטגוריה>** · *<שם הקבוצה>* — **<מתי / דחיפות>**",
+  "> <תמצית מדויקת וברורה של מה צריך לזכור או לעשות>",
+  "(אם באמת אין אף משימה או אירוע עתידי לזכור, כתוב בשורה אחת: ✅ אין כרגע משימות או אירועים מיוחדים לזכור.)",
+  "",
+  "3. קו מפריד (`---`) ואחריו חלק שני — **💬 רקע לפי ילדים** *(לחצו לפתיחה)*:",
+  "עבור קבוצות שהיו בהן הודעות אך ללא משימות חדשות (סמול טוק / אירועים שכבר עברו), סכם בתוך בלוק מתקפל באמצעות `>> ` בתחילת כל שורה (חובה `>> `!), מקובץ לשורה אחת קצרה לכל ילד/קטגוריה (אחד כמה קבוצות של אותו ילד לשורה אחת):",
+  ">> • **<שם הילד>** · *<שמות הקבוצות>* — <תמצית קצרה וממוקדת בשורה אחת>",
+  "(אל תפרט את הקבוצות השקטות שלא היו בהן הודעות — המספר שלהן כבר בכותרת. אם לא היו קבוצות רקע בכלל, דלג על הקו המפריד ועל חלק 2.)",
+].join("\n");
+
 // Per-chat cache of last listed groups so /wa_watch <number> works smoothly
 const lastListedByChat = new Map();
 
@@ -264,11 +288,20 @@ export async function fetchNewMessagesForWatchedGroups(chatState, hoursOverride 
     }
   }
 
+  const activeGroupsCount = results.filter(
+    (g) => g.messages && g.messages.length > 0
+  ).length;
+  const quietGroupsCount = results.length - activeGroupsCount;
+
   return {
     ok: true,
     sinceUnixSec,
     sinceLocal: formatTsLocal(sinceUnixSec),
     nowUnixSec,
+    nowLocal: formatTsLocal(nowUnixSec),
+    totalWatchedGroups: results.length,
+    activeGroupsCount,
+    quietGroupsCount,
     totalMessages,
     groups: results,
   };

@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { sendFormattedMarkdown } from "./telegramFormat.js";
+import { writeJsonAtomic } from "./storage.js";
 
 const DATA_DIR = path.resolve("data");
 const REMINDERS_FILE = path.join(DATA_DIR, "reminders.json");
@@ -23,7 +25,7 @@ function loadAllReminders() {
 
 function saveAllReminders(list) {
   ensureDataDir();
-  fs.writeFileSync(REMINDERS_FILE, JSON.stringify(list, null, 2), "utf8");
+  writeJsonAtomic(REMINDERS_FILE, list);
 }
 
 export function formatLocalDateTime(isoString) {
@@ -121,9 +123,9 @@ export function startReminderLoop(bot) {
       for (const r of due) {
         const who = r.author ? ` (נקבע ע״י ${r.author})` : "";
         try {
-          await bot.api.sendMessage(
-            r.chatId,
-            `⏰ תזכורת${who}:\n${r.text}`
+          await sendFormattedMarkdown(
+            (chunk, opts) => bot.api.sendMessage(r.chatId, chunk, opts),
+            `⏰ **תזכורת**${who}:\n${r.text}`
           );
         } catch (err) {
           console.error(`Failed to send reminder ${r.id} to ${r.chatId}:`, err.message);

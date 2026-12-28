@@ -8,8 +8,10 @@ import {
   loadChatState,
   recordRateLimit,
   recordUsage,
+  rememberLinkedFile,
   saveChatState,
   saveKnowledgeFile,
+  withChatLock,
 } from "./storage.js";
 import {
   askGemini,
@@ -41,6 +43,21 @@ import {
   getSpreadsheetInfo,
   isSheetsConfigured,
 } from "./sheets.js";
+import {
+  extractDocId,
+  getDocumentInfo,
+  isDocsConfigured,
+} from "./docs.js";
+import {
+  DEFAULT_CALENDAR_ID,
+  formatEventsListMarkdown,
+  isCalendarConfigured,
+  listCalendarEvents,
+  listCalendars,
+} from "./calendar.js";
+import { getGoogleAuthMode } from "./googleAuth.js";
+import { getProjectFolderDisplayPath } from "./googleDrive.js";
+import { sendFormattedMarkdown } from "./telegramFormat.js";
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 if (!token) {
@@ -103,26 +120,12 @@ async function withLiveStatus(ctx, initialText, fn) {
   }
 }
 
-async function sendLongReply(ctx, text) {
-  const MAX_LEN = 4000;
-  if (text.length <= MAX_LEN) {
-    await ctx.reply(text);
-    return;
-  }
-
-  let remaining = text;
-  while (remaining.length > 0) {
-    if (remaining.length <= MAX_LEN) {
-      await ctx.reply(remaining);
-      break;
-    }
-    let splitAt = remaining.lastIndexOf("\n", MAX_LEN);
-    if (splitAt < MAX_LEN * 0.5) {
-      splitAt = MAX_LEN;
-    }
-    await ctx.reply(remaining.slice(0, splitAt).trim());
-    remaining = remaining.slice(splitAt).trim();
-  }
+async function sendLongReply(ctx, text, extraOptions = {}) {
+  await sendFormattedMarkdown(
+    (chunk, opts) => ctx.reply(chunk, opts),
+    text,
+    extraOptions
+  );
 }
 
 async function downloadTelegramFile(ctx, fileId) {
@@ -172,7 +175,9 @@ bot.command(["start", "help"], async (ctx) => {
       "• /wa_groups – רשימת קבוצות הוואטסאפ לבחירה",
       "• /wa_watch <מספר> [על מי] – הוספת קבוצת וואטסאפ למעקב",
       "• /wa_summary [שעות] – סיכום דברים חשובים מהוואטסאפ מאז הפעם האחרונה",
-      "• /sheet [קישור] – חיבור/הצגת קובץ Google Sheets של הקבוצה",
+      "• /sheet [קישור] – חיבור/הצגת קובץ Google Sheets של הקבוצה (אפשר גם לבקש ליצור חדש בצ'אט!)",
+      "• /doc [קישור] – חיבור/הצגת מסמך Google Docs של הקבוצה (אפשר גם לבקש ליצור חדש בצ'אט!)",
+      "• /cal [ימים | list | set <id>] – הצגת אירועים קרובים מ-Google Calendar או בחירת יומן",
       "• /reset – איפוס היסטוריית הצ'אט (בלי למחוק הערות וקבצים שמורים)",
       "• /id – הצגת מזהי המשתמש והקבוצה",
       "",
@@ -407,80 +412,89 @@ bot.command("wa_unwatch", async (ctx) => {
 });
 
 bot.command("wa_summary", async (ctx) => {
-  const isPrivate = ctx.chat.type === "private";
-  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
-  const hoursArg = (ctx.match || "").trim().replace(/h$/i, "");
-  const hoursOverride = hoursArg ? Number(hoursArg) : null;
+  await withChatLock(ctx.chat.id, async () => {
+    const isPrivate = ctx.chat.type === "private";
+    const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+    const hoursArg = (ctx.match || "").trim().replace(/h$/i, "");
+    const hoursOverride = hoursArg ? Number(hoursArg) : null;
 
-  if (hoursArg && (!Number.isFinite(hoursOverride) || hoursOverride <= 0)) {
-    await ctx.reply("שימוש: /wa_summary (מאז הפעם האחרונה) או /wa_summary 24 (24 שעות אחרונות)");
-    return;
-  }
-
-  try {
-    const payload = await withLiveStatus(
-      ctx,
-      "⏳ סורק הודעות חדשות מקבוצות הוואטסאפ ומכין סיכום...",
-      async () => {
-        const fetched = await fetchNewMessagesForWatchedGroups(state, hoursOverride);
-        if (!fetched.ok || fetched.totalMessages === 0) {
-          return { fetched, summary: null };
-        }
-        const summary = await summarizeWhatsAppMessages(state, fetched);
-        return { fetched, summary };
-      }
-    );
-
-    if (!payload.fetched.ok) {
-      await ctx.reply(
-        "עדיין לא נבחרו קבוצות וואטסאפ למעקב בצ'אט הזה.\nאפשר פשוט לבקש ממני בשפה טבעית (למשל \"תמצא את כל הקבוצות שקשורות ל... ותוסיף למעקב\") או להריץ /wa_groups."
-      );
+    if (hoursArg && (!Number.isFinite(hoursOverride) || hoursOverride <= 0)) {
+      await ctx.reply("שימוש: /wa_summary (מאז הפעם האחרונה) או /wa_summary 24 (24 שעות אחרונות)");
       return;
     }
 
-    if (payload.fetched.totalMessages === 0) {
+    try {
+      const payload = await withLiveStatus(
+        ctx,
+        "⏳ סורק הודעות חדשות מקבוצות הוואטסאפ ומכין סיכום...",
+        async () => {
+          const fetched = await fetchNewMessagesForWatchedGroups(state, hoursOverride);
+          if (!fetched.ok || fetched.totalMessages === 0) {
+            return { fetched, summary: null };
+          }
+          const summary = await summarizeWhatsAppMessages(state, fetched);
+          return { fetched, summary };
+        }
+      );
+
+      if (!payload.fetched.ok) {
+        await ctx.reply(
+          "עדיין לא נבחרו קבוצות וואטסאפ למעקב בצ'אט הזה.\nאפשר פשוט לבקש ממני בשפה טבעית (למשל \"תמצא את כל הקבוצות שקשורות ל... ותוסיף למעקב\") או להריץ /wa_groups."
+        );
+        return;
+      }
+
+      if (payload.fetched.totalMessages === 0) {
+        if (!hoursOverride) {
+          markDigestCheckpoint(state, payload.fetched.nowUnixSec);
+        }
+        await ctx.reply(
+          `אין הודעות חדשות בקבוצות שבמעקב מאז ${payload.fetched.sinceLocal}.`
+        );
+        return;
+      }
+
+      recordUsage(state, payload.summary.model, payload.summary.usage);
       if (!hoursOverride) {
         markDigestCheckpoint(state, payload.fetched.nowUnixSec);
       }
-      await ctx.reply(
-        `אין הודעות חדשות בקבוצות שבמעקב מאז ${payload.fetched.sinceLocal}.`
-      );
-      return;
+
+      const fullSummaryMsg = payload.summary.text;
+      appendHistory(state, "user", `/wa_summary${hoursOverride ? ` ${hoursOverride}` : ""}`, getSenderName(ctx), maxHistory);
+      appendHistory(state, "model", fullSummaryMsg, "Gemini", maxHistory);
+
+      await sendLongReply(ctx, fullSummaryMsg);
+    } catch (err) {
+      console.error("WhatsApp summary error:", err);
+      await ctx.reply(`שגיאה בהפקת סיכום וואטסאפ: ${err.message}`);
     }
-
-    recordUsage(state, payload.summary.model, payload.summary.usage);
-    if (!hoursOverride) {
-      markDigestCheckpoint(state, payload.fetched.nowUnixSec);
-    }
-
-    const fullSummaryMsg = `📋 סיכום וואטסאפ (מאז ${payload.fetched.sinceLocal} | ${payload.fetched.totalMessages} הודעות נסרקו):\n\n${payload.summary.text}`;
-    appendHistory(state, "user", `/wa_summary${hoursOverride ? ` ${hoursOverride}` : ""}`, getSenderName(ctx), maxHistory);
-    appendHistory(state, "model", fullSummaryMsg, "Gemini", maxHistory);
-
-    await sendLongReply(ctx, fullSummaryMsg);
-  } catch (err) {
-    console.error("WhatsApp summary error:", err);
-    await ctx.reply(`שגיאה בהפקת סיכום וואטסאפ: ${err.message}`);
-  }
+  });
 });
 
 bot.command("sheet", async (ctx) => {
   const isPrivate = ctx.chat.type === "private";
   const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
   const arg = (ctx.match || "").trim();
+  const authMode = getGoogleAuthMode();
   const saEmail = getServiceAccountEmail();
+  const folderPath = getProjectFolderDisplayPath();
 
   if (!arg) {
+    const authLine =
+      authMode === "oauth2"
+        ? `✅ חיבור Google OAuth2 פעיל (קבצים חדשים נוצרים ב-Drive תחת ${folderPath}).`
+        : authMode === "service_account"
+          ? `✅ חיבור Google Service Account פעיל (שתפו קבצים כ-Editor עם: ${saEmail}).\nℹ️ ליצירת קבצים אוטומטית ב-Drive שלך יש להריץ את הגדרת OAuth2.`
+          : "⚠️ Google API עדיין לא מוגדר בשרת (הריצו את סקריפט ה-OAuth2 או שימו Service Account ב-secrets/).";
+
     const lines = [
       state.sheetId
-        ? `📊 Google Sheet מקושר לקבוצה:\nhttps://docs.google.com/spreadsheets/d/${state.sheetId}`
+        ? `📊 Google Sheet פעיל בקבוצה:\nhttps://docs.google.com/spreadsheets/d/${state.sheetId}/edit`
         : "אין כרגע Google Sheet מקושר לקבוצה הזו.",
       "",
-      isSheetsConfigured()
-        ? `✅ חיבור Google Service Account פעיל.\nשתפו את הגיליון (הרשאת Editor) עם:\n${saEmail}`
-        : "⚠️ קובץ Service Account עדיין לא הוצב בשרת (~/assistant-bot/secrets/google-sa.json).",
+      authLine,
       "",
-      "לקישור גיליון כתבו: /sheet <קישור ל-Google Sheets>\nלניתוק: /sheet unlink",
+      "לקישור גיליון קיים: /sheet <קישור ל-Google Sheets>\nלניתוק: /sheet unlink\nאו פשוט בקשו ממני בשפה טבעית: \"תפתח לנו גיליון חדש לתקציב הטיול\"",
     ];
     await ctx.reply(lines.join("\n"));
     return;
@@ -505,22 +519,160 @@ bot.command("sheet", async (ctx) => {
   if (isSheetsConfigured()) {
     try {
       const info = await getSpreadsheetInfo(sheetId);
+      rememberLinkedFile(state, {
+        id: sheetId,
+        title: info.title,
+        type: "sheet",
+        url: info.url,
+      });
       const tabs = info.sheets.map((s) => s.title).join(", ");
       await ctx.reply(
         `✅ הגיליון "${info.title}" חובר בהצלחה!\nטאבים שנמצאו: ${tabs}`
       );
       return;
     } catch (err) {
+      const hint =
+        authMode === "service_account" && saEmail
+          ? `\nודאו ששיתפתם את הגיליון (Editor) עם:\n${saEmail}`
+          : "";
       await ctx.reply(
-        `שמרתי את הקישור לגיליון, אבל עדיין אין לי הרשאה לקרוא אותו.\nודאו ששיתפתם את הגיליון (Editor) עם:\n${saEmail}\n\n(${err.message})`
+        `שמרתי את הקישור לגיליון, אבל עדיין אין לי הרשאה לקרוא אותו.${hint}\n\n(${err.message})`
       );
       return;
     }
   }
 
   await ctx.reply(
-    "שמרתי את הקישור לגיליון! ברגע שתשימו את קובץ ה-Service Account בשרת ותשתפו איתו את הגיליון – אוכל לקרוא ולכתוב אליו."
+    "שמרתי את הקישור לגיליון! ברגע שיוגדר חיבור Google OAuth2 בשרת – אוכל לקרוא ולכתוב אליו."
   );
+});
+
+bot.command("doc", async (ctx) => {
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const arg = (ctx.match || "").trim();
+  const authMode = getGoogleAuthMode();
+  const folderPath = getProjectFolderDisplayPath();
+
+  if (!arg) {
+    const authLine =
+      authMode === "oauth2"
+        ? `✅ חיבור Google OAuth2 פעיל (מסמכים חדשים נוצרים ב-Drive תחת ${folderPath}).`
+        : authMode === "service_account"
+          ? "⚠️ כרגע פעיל Service Account בלבד. ליצירת Google Docs בחשבון שלך יש להשלים את הגדרת OAuth2."
+          : "⚠️ Google API עדיין לא מוגדר בשרת.";
+
+    const lines = [
+      state.docId
+        ? `📄 Google Doc פעיל בקבוצה:\nhttps://docs.google.com/document/d/${state.docId}/edit`
+        : "אין כרגע Google Doc מקושר לקבוצה הזו.",
+      "",
+      authLine,
+      "",
+      "לקישור מסמך קיים: /doc <קישור ל-Google Docs>\nלניתוק: /doc unlink\nאו פשוט בקשו ממני: \"תצור מסמך חדש עם תוכנית הטיול לפראג\"",
+    ];
+    await ctx.reply(lines.join("\n"));
+    return;
+  }
+
+  if (arg.toLowerCase() === "unlink") {
+    state.docId = "";
+    saveChatState(state);
+    await ctx.reply("המסמך נותק מהקבוצה.");
+    return;
+  }
+
+  const docId = extractDocId(arg);
+  if (!docId) {
+    await ctx.reply("לא הצלחתי לזהות קישור תקין של Google Docs.");
+    return;
+  }
+
+  state.docId = docId;
+  saveChatState(state);
+
+  if (isDocsConfigured()) {
+    try {
+      const info = await getDocumentInfo(docId);
+      rememberLinkedFile(state, {
+        id: docId,
+        title: info.title,
+        type: "doc",
+        url: info.url,
+      });
+      await ctx.reply(`✅ המסמך "${info.title}" חובר בהצלחה!`);
+      return;
+    } catch (err) {
+      await ctx.reply(
+        `שמרתי את הקישור למסמך, אבל עדיין אין לי הרשאה לקרוא אותו.\n(${err.message})`
+      );
+      return;
+    }
+  }
+
+  await ctx.reply(
+    "שמרתי את הקישור למסמך! ברגע שיוגדר חיבור Google OAuth2 בשרת – אוכל לקרוא ולערוך אותו."
+  );
+});
+
+bot.command("cal", async (ctx) => {
+  if (!isCalendarConfigured()) {
+    await ctx.reply("⚠️ Google Calendar לא מוגדר עדיין בשרת (יש להשלים OAuth2).");
+    return;
+  }
+
+  const isPrivate = ctx.chat.type === "private";
+  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+  const arg = (ctx.match || "").trim();
+
+  try {
+    if (arg.toLowerCase() === "list") {
+      const res = await listCalendars();
+      if (res.calendars.length === 0) {
+        await ctx.reply("לא נמצאו יומנים בחשבון.");
+        return;
+      }
+      const list = res.calendars
+        .map(
+          (c, i) =>
+            `${i + 1}. **${c.summary}**${c.primary ? " *(ראשי)*" : ""}\n   ID: \`${c.id}\``
+        )
+        .join("\n");
+      await sendLongReply(
+        ctx,
+        `📅 **יומנים זמינים בחשבון:**\n\n${list}\n\nלבחירת יומן לצ'אט הזה: \`/cal set <ID>\``
+      );
+      return;
+    }
+
+    if (arg.toLowerCase().startsWith("set ")) {
+      const calId = arg.slice(4).trim();
+      if (!calId) {
+        await ctx.reply("שימוש: /cal set <calendar_id> (או /cal set primary)");
+        return;
+      }
+      state.calendarId = calId === "primary" ? "" : calId;
+      saveChatState(state);
+      await ctx.reply(`✅ יומן ברירת המחדל בצ'אט עודכן ל: ${calId}`);
+      return;
+    }
+
+    const days = arg ? Number(arg) : 7;
+    if (!Number.isFinite(days) || days < 1 || days > 90) {
+      await ctx.reply(
+        "שימוש:\n• /cal (אירועים ב-7 הימים הקרובים)\n• /cal 14 (14 ימים קדימה)\n• /cal list (רשימת היומנים בחשבון)\n• /cal set <ID> (בחירת יומן לצ'אט)"
+      );
+      return;
+    }
+
+    const calId = state.calendarId || DEFAULT_CALENDAR_ID;
+    const res = await listCalendarEvents({ calendarId: calId, days });
+    const heading = `📅 **אירועים קרובים (${days} ימים)** · *${res.calendarSummary}*`;
+    await sendLongReply(ctx, formatEventsListMarkdown(res.events, heading));
+  } catch (err) {
+    console.error("Calendar command error:", err);
+    await ctx.reply(`שגיאה בגישה ל-Google Calendar: ${err.message}`);
+  }
 });
 
 bot.command("reset", async (ctx) => {
@@ -613,6 +765,7 @@ bot.command("status", async (ctx) => {
   const lines = [
     `📊 סטטוס: ${state.title}`,
     `• מודל פעיל: ${activeModel}`,
+    `• חיבור Google Workspace: ${getGoogleAuthMode()} (${getProjectFolderDisplayPath()})`,
     `• חיפוש גוגל: ${state.searchEnabled ? "מופעל" : "כבוי"}`,
     `• מצב תגובה: ${state.mode}`,
     `• נושא: ${state.topic || "(לא הוגדר)"}`,
@@ -660,117 +813,126 @@ bot.on("message", async (ctx) => {
   const msg = ctx.message;
   if (!msg) return;
 
-  const isPrivate = ctx.chat.type === "private";
-  const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
-  const sender = getSenderName(ctx);
-  const rawText = msg.text || msg.caption || "";
+  await withChatLock(ctx.chat.id, async () => {
+    const isPrivate = ctx.chat.type === "private";
+    const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
+    const sender = getSenderName(ctx);
+    const rawText = msg.text || msg.caption || "";
 
-  // Handle uploaded text/markdown knowledge files directly
-  if (msg.document && /\.(txt|md|csv|json)$/i.test(msg.document.file_name || "")) {
-    try {
-      const buf = await downloadTelegramFile(ctx, msg.document.file_id);
-      const content = buf.toString("utf8");
-      saveKnowledgeFile(ctx.chat.id, msg.document.file_name, content);
-      await ctx.reply(
-        `שמרתי את הקובץ "${msg.document.file_name}" בזיכרון הקבוע של הקבוצה! מעכשיו אני מכיר את כל התוכן שבו.`
-      );
-      if (!rawText) return;
-    } catch (err) {
-      console.error("Failed to save knowledge file:", err);
-      await ctx.reply("הייתה שגיאה בשמירת הקובץ. נסו שוב.");
+    // Handle uploaded text/markdown knowledge files directly
+    if (msg.document && /\.(txt|md|csv|json)$/i.test(msg.document.file_name || "")) {
+      try {
+        const buf = await downloadTelegramFile(ctx, msg.document.file_id);
+        const content = buf.toString("utf8");
+        saveKnowledgeFile(ctx.chat.id, msg.document.file_name, content);
+        await ctx.reply(
+          `שמרתי את הקובץ "${msg.document.file_name}" בזיכרון הקבוע של הקבוצה! אקרא מתוכו אוטומטית כשתשאלו משהו קשור.`
+        );
+        if (!rawText) return;
+      } catch (err) {
+        console.error("Failed to save knowledge file:", err);
+        await ctx.reply("הייתה שגיאה בשמירת הקובץ. נסו שוב.");
+        return;
+      }
+    }
+
+    const respond = shouldRespondToMessage(ctx, state, rawText);
+
+    // If not responding in group, still save plain text to rolling context
+    if (!respond) {
+      if (rawText) {
+        appendHistory(state, "user", rawText, sender, maxHistory);
+      }
       return;
     }
-  }
 
-  const respond = shouldRespondToMessage(ctx, state, rawText);
+    // Strip @botUsername mention from prompt for cleaner input
+    const botUsername = ctx.me?.username;
+    const cleanedText = botUsername
+      ? rawText.replace(new RegExp(`@${botUsername}`, "gi"), "").trim()
+      : rawText.trim();
 
-  // If not responding in group, still save plain text to rolling context
-  if (!respond) {
-    if (rawText) {
-      appendHistory(state, "user", rawText, sender, maxHistory);
-    }
-    return;
-  }
+    const attachments = [];
 
-  // Strip @botUsername mention from prompt for cleaner input
-  const botUsername = ctx.me?.username;
-  const cleanedText = botUsername
-    ? rawText.replace(new RegExp(`@${botUsername}`, "gi"), "").trim()
-    : rawText.trim();
+    try {
+      await ctx.replyWithChatAction("typing");
 
-  const attachments = [];
-
-  try {
-    await ctx.replyWithChatAction("typing");
-
-    if (msg.photo && msg.photo.length > 0) {
-      const bestPhoto = msg.photo[msg.photo.length - 1];
-      const buf = await downloadTelegramFile(ctx, bestPhoto.file_id);
-      attachments.push({
-        mimeType: "image/jpeg",
-        base64Data: buf.toString("base64"),
-      });
-    } else if (msg.document && msg.document.mime_type) {
-      const supported =
-        msg.document.mime_type === "application/pdf" ||
-        msg.document.mime_type.startsWith("image/") ||
-        msg.document.mime_type.startsWith("audio/");
-      if (supported) {
-        const buf = await downloadTelegramFile(ctx, msg.document.file_id);
+      if (msg.photo && msg.photo.length > 0) {
+        const bestPhoto = msg.photo[msg.photo.length - 1];
+        const buf = await downloadTelegramFile(ctx, bestPhoto.file_id);
         attachments.push({
-          mimeType: msg.document.mime_type,
+          mimeType: "image/jpeg",
+          base64Data: buf.toString("base64"),
+        });
+      } else if (msg.document && msg.document.mime_type) {
+        const supported =
+          msg.document.mime_type === "application/pdf" ||
+          msg.document.mime_type.startsWith("image/") ||
+          msg.document.mime_type.startsWith("audio/");
+        if (supported) {
+          const buf = await downloadTelegramFile(ctx, msg.document.file_id);
+          attachments.push({
+            mimeType: msg.document.mime_type,
+            base64Data: buf.toString("base64"),
+          });
+        }
+      } else if (msg.voice) {
+        const buf = await downloadTelegramFile(ctx, msg.voice.file_id);
+        attachments.push({
+          mimeType: msg.voice.mime_type || "audio/ogg",
+          base64Data: buf.toString("base64"),
+        });
+      } else if (msg.audio) {
+        const buf = await downloadTelegramFile(ctx, msg.audio.file_id);
+        attachments.push({
+          mimeType: msg.audio.mime_type || "audio/mpeg",
           base64Data: buf.toString("base64"),
         });
       }
-    } else if (msg.voice) {
-      const buf = await downloadTelegramFile(ctx, msg.voice.file_id);
-      attachments.push({
-        mimeType: msg.voice.mime_type || "audio/ogg",
-        base64Data: buf.toString("base64"),
-      });
-    } else if (msg.audio) {
-      const buf = await downloadTelegramFile(ctx, msg.audio.file_id);
-      attachments.push({
-        mimeType: msg.audio.mime_type || "audio/mpeg",
-        base64Data: buf.toString("base64"),
-      });
-    }
 
-    const promptForModel = cleanedText
-      ? `[${sender}]: ${cleanedText}`
-      : `[${sender}] sent an attachment. Please analyze it, summarize key details relevant to our group/trip, and respond helpfully.`;
+      const promptForModel = cleanedText
+        ? `[${sender}]: ${cleanedText}`
+        : `[${sender}] sent an attachment. Please analyze it, summarize key details relevant to our group/trip, and respond helpfully.`;
 
-    const result = await withLiveStatus(ctx, "⏳ חושב...", () =>
-      askGemini(state, promptForModel, attachments, sender)
-    );
-
-    // Save turn to rolling history & record token usage
-    const historyUserText =
-      cleanedText || (attachments.length > 0 ? "[שלח/ה קובץ או הודעה קולית]" : "");
-    appendHistory(state, "user", historyUserText, sender, maxHistory);
-    appendHistory(state, "model", result.text, "Gemini", maxHistory);
-    recordUsage(state, result.model, result.usage);
-
-    await sendLongReply(ctx, result.text);
-  } catch (err) {
-    console.error("Error handling message:", err);
-    const errText = String(err?.message || "");
-    if (err?.status === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(errText)) {
-      recordRateLimit(state);
-      await ctx.reply(
-        "הגענו כרגע למגבלת הקצב/הקצבה של המודל (429). אפשר להמתין דקה או להחליף מודל עם /model flash"
+      const result = await withLiveStatus(ctx, "⏳ חושב...", () =>
+        askGemini(state, promptForModel, attachments, sender)
       );
-      return;
+
+      // Save turn to rolling history & record token usage
+      const historyUserText =
+        cleanedText || (attachments.length > 0 ? "[שלח/ה קובץ או הודעה קולית]" : "");
+      appendHistory(state, "user", historyUserText, sender, maxHistory);
+      appendHistory(state, "model", result.text, "Gemini", maxHistory);
+      recordUsage(state, result.model, result.usage);
+
+      await sendLongReply(ctx, result.text);
+    } catch (err) {
+      console.error("Error handling message:", err);
+      const errText = String(err?.message || "");
+      if (err?.status === 429 || /429|RESOURCE_EXHAUSTED|quota/i.test(errText)) {
+        recordRateLimit(state);
+        await ctx.reply(
+          "הגענו כרגע למגבלת הקצב/הקצבה של המודל (429). אפשר להמתין דקה או להחליף מודל עם /model flash"
+        );
+        return;
+      }
+      await ctx.reply(
+        `אופס, קרתה שגיאה מול Gemini:\n${errText || "שגיאה לא ידועה"}`
+      );
     }
-    await ctx.reply(
-      `אופס, קרתה שגיאה מול Gemini:\n${errText || "שגיאה לא ידועה"}`
-    );
-  }
+  });
 });
 
 bot.catch((err) => {
   console.error("Bot error:", err);
 });
+
+const shutdown = () => {
+  console.log("Shutting down assistant-bot...");
+  bot.stop();
+};
+process.once("SIGINT", shutdown);
+process.once("SIGTERM", shutdown);
 
 console.log("Starting assistant-bot...");
 startReminderLoop(bot);
