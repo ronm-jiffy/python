@@ -18,6 +18,7 @@ import {
   getActiveModel,
   MODEL_PRESETS,
   resolveModelInput,
+  runScheduledAgentJob,
   summarizeWhatsAppMessages,
 } from "./gemini.js";
 import {
@@ -38,6 +39,13 @@ import {
   startReminderLoop,
 } from "./reminders.js";
 import {
+  deleteChatJobByIndex,
+  listChatJobs,
+  runChatJobByIndex,
+  startJobsLoop,
+  stopJobsLoop,
+} from "./jobs.js";
+import {
   extractSpreadsheetId,
   getServiceAccountEmail,
   getSpreadsheetInfo,
@@ -55,6 +63,11 @@ import {
   listCalendarEvents,
   listCalendars,
 } from "./calendar.js";
+import {
+  discoverShellyDevices,
+  formatHomeStatusMarkdown,
+  getShellyLiveStatus,
+} from "./shelly.js";
 import { getGoogleAuthMode } from "./googleAuth.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
 import { sendFormattedMarkdown } from "./telegramFormat.js";
@@ -171,6 +184,9 @@ bot.command(["start", "help"], async (ctx) => {
       "• /delnote <מספר> – מחיקת פרט שמור",
       "• /reminders – הצגת כל התזכורות המתוזמנות בקבוצה",
       "• /delreminder <מספר> – ביטול תזכורת",
+      "• /jobs – הצגת משימות חוזרות/תנאיות (Cron)",
+      "• /runjob <מספר> – הרצה מיידית לבדיקת משימה חוזרת",
+      "• /deljob <מספר> – מחיקת משימה חוזרת",
       "• /wa – סטטוס וואטסאפ וקבוצות במעקב",
       "• /wa_groups – רשימת קבוצות הוואטסאפ לבחירה",
       "• /wa_watch <מספר> [על מי] – הוספת קבוצת וואטסאפ למעקב",
@@ -178,6 +194,7 @@ bot.command(["start", "help"], async (ctx) => {
       "• /sheet [קישור] – חיבור/הצגת קובץ Google Sheets של הקבוצה (אפשר גם לבקש ליצור חדש בצ'אט!)",
       "• /doc [קישור] – חיבור/הצגת מסמך Google Docs של הקבוצה (אפשר גם לבקש ליצור חדש בצ'אט!)",
       "• /cal [ימים | list | set <id>] – הצגת אירועים קרובים מ-Google Calendar או בחירת יומן",
+      "• /home [sync | שם חדר/מכשיר] – סטטוס בית חכם (Shelly) וסנכרון שמות מ-Shelly Cloud",
       "• /reset – איפוס היסטוריית הצ'אט (בלי למחוק הערות וקבצים שמורים)",
       "• /id – הצגת מזהי המשתמש והקבוצה",
       "",
@@ -298,6 +315,72 @@ bot.command("delreminder", async (ctx) => {
   await ctx.reply(
     `בוטלה התזכורת (${formatLocalDateTime(removed.dueAtIso)}): ${removed.text}`
   );
+});
+
+bot.command("jobs", async (ctx) => {
+  const items = listChatJobs(ctx.chat.id);
+  if (items.length === 0) {
+    await ctx.reply(
+      "אין כרגע משימות חוזרות/תנאיות בקבוצה הזו.\nאפשר לבקש בשפה טבעית, למשל:\n\"כל ערב ב-18:00 תבדוק אם צפוי גשם מחר בפרדס חנה, ורק אם כן תתריע להכניס את הכביסה\""
+    );
+    return;
+  }
+
+  const lines = items.map((j, i) => {
+    const stateIcon = j.enabled ? "🟢" : "⏸️";
+    const condLabel = j.onlyNotifyIfTriggered ? "תנאי (שקט אם לא מתקיים)" : "תמיד שולח";
+    const lastRun = j.lastRunAt
+      ? `${formatLocalDateTime(j.lastRunAt)} (${j.lastStatus})`
+      : "טרם רץ";
+    return [
+      `${i + 1}. ${stateIcon} **${j.name}**`,
+      `   • תזמון: \`${j.cron}\` | ריצה הבאה: ${j.nextRunLocal || "—"}`,
+      `   • מצב: ${condLabel} | ריצה אחרונה: ${lastRun}`,
+    ].join("\n");
+  });
+
+  await sendLongReply(
+    ctx,
+    `⚙️ **משימות מתוזמנות בקבוצה:**\n\n${lines.join("\n\n")}\n\nלבדיקה מיידית: \`/runjob <מספר>\` | למחיקה: \`/deljob <מספר>\``
+  );
+});
+
+bot.command("deljob", async (ctx) => {
+  const num = Number((ctx.match || "").trim());
+  if (!Number.isInteger(num) || num < 1) {
+    await ctx.reply("כתבו מספר משימה למחיקה מרשימת /jobs, למשל: /deljob 1");
+    return;
+  }
+  const removed = deleteChatJobByIndex(ctx.chat.id, num);
+  if (!removed) {
+    await ctx.reply("לא נמצאה משימה עם המספר הזה.");
+    return;
+  }
+  await ctx.reply(`🗑️ נמחקה המשימה החוזרת: ${removed.name} (${removed.cron})`);
+});
+
+bot.command("runjob", async (ctx) => {
+  const num = Number((ctx.match || "").trim());
+  if (!Number.isInteger(num) || num < 1) {
+    await ctx.reply("כתבו מספר משימה להרצה מיידית, למשל: /runjob 1");
+    return;
+  }
+  const res = await withLiveStatus(ctx, "⏳ מריץ את המשימה המתוזמנת...", () =>
+    runChatJobByIndex(ctx.chat.id, num)
+  );
+  if (!res) {
+    await ctx.reply("לא נמצאה משימה עם המספר הזה.");
+    return;
+  }
+  if (!res.ok) {
+    await ctx.reply(`שגיאה בהרצת המשימה "${res.jobName || num}": ${res.error}`);
+    return;
+  }
+  if (!res.notified) {
+    await ctx.reply(
+      `✅ המשימה "${res.jobName}" רצה בהצלחה — התנאי לא התקיים ולכן לא נשלחה התראה.`
+    );
+  }
 });
 
 bot.command("wa", async (ctx) => {
@@ -675,6 +758,45 @@ bot.command("cal", async (ctx) => {
   }
 });
 
+bot.command("home", async (ctx) => {
+  const arg = (ctx.match || "").trim();
+  try {
+    if (arg.toLowerCase() === "sync") {
+      const res = await withLiveStatus(
+        ctx,
+        "⏳ סורק התקני Shelly ברשת המקומית ומסנכרן שמות מ-Shelly Cloud...",
+        () => discoverShellyDevices({ syncCloud: true })
+      );
+      const cloudNote = res.cloudSynced
+        ? "✅ שמות וחדרים סונכרנו מ-Shelly Cloud."
+        : res.cloudError
+          ? `⚠️ סנכרון Shelly Cloud נכשל (${res.cloudError}) — נשמרו נתונים מקומיים.`
+          : "ℹ️ Shelly Cloud לא מוגדר — נשמרו שמות מקומיים.";
+      const list = res.devices
+        .map(
+          (d) =>
+            `• **${d.name}**${d.room ? ` *(${d.room})*` : ""} — \`${d.ip}\` [${d.profile}${d.auth ? " 🔒" : ""}]`
+        )
+        .join("\n");
+      await sendLongReply(
+        ctx,
+        `🏠 **נמצאו ${res.foundCount} התקני Shelly** (\`${res.ipRange}\`)\n${cloudNote}\n\n${list}`
+      );
+      return;
+    }
+
+    const status = await withLiveStatus(
+      ctx,
+      "⏳ בודק סטטוס חי מהתקני Shelly...",
+      () => getShellyLiveStatus({ query: arg })
+    );
+    await sendLongReply(ctx, formatHomeStatusMarkdown(status));
+  } catch (err) {
+    console.error("Home/Shelly command error:", err);
+    await ctx.reply(`שגיאה בגישה ל-Shelly: ${err.message}`);
+  }
+});
+
 bot.command("reset", async (ctx) => {
   const isPrivate = ctx.chat.type === "private";
   const state = loadChatState(ctx.chat.id, getChatTitle(ctx), isPrivate);
@@ -929,6 +1051,7 @@ bot.catch((err) => {
 
 const shutdown = () => {
   console.log("Shutting down assistant-bot...");
+  stopJobsLoop();
   bot.stop();
 };
 process.once("SIGINT", shutdown);
@@ -936,6 +1059,7 @@ process.once("SIGTERM", shutdown);
 
 console.log("Starting assistant-bot...");
 startReminderLoop(bot);
+startJobsLoop(bot, runScheduledAgentJob);
 bot.start({
   onStart: (botInfo) => {
     console.log(`Bot @${botInfo.username} is running!`);

@@ -14,6 +14,13 @@ import {
   formatLocalDateTime,
   listChatReminders,
 } from "./reminders.js";
+import {
+  addJob,
+  deleteChatJobByIndex,
+  listChatJobs,
+  runChatJobByIndex,
+  toggleChatJobByIndex,
+} from "./jobs.js";
 import { getGoogleAuthMode, isGoogleConfigured } from "./googleAuth.js";
 import {
   getProjectFolderDisplayPath,
@@ -46,6 +53,13 @@ import {
   listCalendars,
   updateCalendarEvent,
 } from "./calendar.js";
+import {
+  controlShellyDevice,
+  discoverShellyDevices,
+  getShellyLiveStatus,
+  listShellyDevices,
+  renameShellyDevice,
+} from "./shelly.js";
 import {
   addWatchedGroupsToChat,
   ensureChatWhatsAppConfig,
@@ -212,6 +226,99 @@ export const TOOL_DECLARATIONS = [
         index: {
           type: Type.INTEGER,
           description: "1-based reminder index number to cancel.",
+        },
+      },
+      required: ["index"],
+    },
+  },
+  {
+    name: "schedule_job",
+    description:
+      "Create a recurring scheduled agent job (Cron in Asia/Jerusalem) that wakes the bot up automatically to check live data (weather, calendar, WhatsApp, web) and optionally alert the chat only when a condition is met (e.g. 'every day at 18:00 check if it will rain tomorrow in Pardes Hanna and notify only if yes to bring in the laundry').",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        name: {
+          type: Type.STRING,
+          description: "Short display name for the job (e.g. 'התראת גשם לכביסה' or 'סיכום בוקר').",
+        },
+        cron: {
+          type: Type.STRING,
+          description:
+            "Standard 5-field Cron expression in Asia/Jerusalem timezone: 'minute hour day-of-month month day-of-week' (e.g. '0 18 * * *' = daily 18:00, '30 7 * * 0-4' = Sun-Thu 07:30). Minimum interval is 30 minutes.",
+        },
+        prompt: {
+          type: Type.STRING,
+          description:
+            "Self-contained instructions for what the bot should check and when to alert (include exact location/calendar/threshold so it needs no prior chat history).",
+        },
+        only_notify_if_triggered: {
+          type: Type.BOOLEAN,
+          description:
+            "If true (default), stay completely silent unless the condition is met. If false, always send the update at the scheduled time.",
+        },
+      },
+      required: ["name", "cron", "prompt"],
+    },
+  },
+  {
+    name: "list_jobs",
+    description:
+      "List all recurring/conditional scheduled Cron jobs configured for this chat.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "toggle_job",
+    description:
+      "Enable or pause a recurring scheduled job by its 1-based index from list_jobs.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        index: {
+          type: Type.INTEGER,
+          description: "1-based job index number from list_jobs.",
+        },
+        enabled: {
+          type: Type.BOOLEAN,
+          description: "true to enable/resume, false to pause.",
+        },
+      },
+      required: ["index", "enabled"],
+    },
+  },
+  {
+    name: "delete_job",
+    description:
+      "Permanently delete a recurring scheduled job by its 1-based index from list_jobs.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        index: {
+          type: Type.INTEGER,
+          description: "1-based job index number to delete.",
+        },
+      },
+      required: ["index"],
+    },
+  },
+  {
+    name: "run_job_now",
+    description:
+      "Trigger a recurring scheduled job immediately to test it right now.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        index: {
+          type: Type.INTEGER,
+          description: "1-based job index number from list_jobs.",
+        },
+        ignore_condition: {
+          type: Type.BOOLEAN,
+          description:
+            "Optional: set true to force sending a message even if the condition is not met (default false).",
         },
       },
       required: ["index"],
@@ -573,6 +680,114 @@ export const TOOL_DECLARATIONS = [
         },
       },
       required: ["event_id"],
+    },
+  },
+  {
+    name: "shelly_discover",
+    description:
+      "Scan the local LAN Shelly IP range (10.0.0.100-130) to discover all Shelly lights, shutters/covers, LED strips, and boiler relays, and sync their friendly names and rooms from Shelly Cloud.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        sync_cloud: {
+          type: Type.BOOLEAN,
+          description: "Sync device & room names from Shelly Cloud (default true).",
+        },
+      },
+    },
+  },
+  {
+    name: "shelly_list_devices",
+    description:
+      "List known local Shelly smart-home devices (name, room, IP, type: cover/switch/light, channels, pulse mode).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Optional room, device name, IP, or category filter (e.g. 'תריסים', 'סלון', 'דוד').",
+        },
+      },
+    },
+  },
+  {
+    name: "shelly_get_status",
+    description:
+      "Query real-time local LAN status of one, several, or all Shelly smart-home devices (on/off, shutter open %, brightness, live power in Watts).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Optional device name, room, IP, or category (leave empty to check all devices).",
+        },
+      },
+    },
+  },
+  {
+    name: "shelly_control",
+    description:
+      "Control local Shelly smart-home devices over LAN: lights/switches (on, off, toggle), boiler momentary pushbutton relay (pulse), shutters/covers (open, close, stop, position 0-100 where 0=closed and 100=open), and dimmable LEDs (brightness 0-100).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        device_query: {
+          type: Type.STRING,
+          description: "Device name, room+name, IP (e.g. '10.0.0.109'), or group (e.g. 'תריסים סלון', 'דוד').",
+        },
+        action: {
+          type: Type.STRING,
+          description: "Action: 'on', 'off', 'toggle', 'pulse' (for boiler momentary relay), 'open', 'close', 'stop', 'position', or 'brightness'.",
+        },
+        channel: {
+          type: Type.INTEGER,
+          description: "Optional channel index for multi-channel devices (default 0).",
+        },
+        position: {
+          type: Type.INTEGER,
+          description: "Shutter target position 0 (closed) to 100 (fully open) when action is 'position'.",
+        },
+        brightness: {
+          type: Type.INTEGER,
+          description: "LED brightness 0 to 100 when controlling dimmable lights.",
+        },
+        timer_sec: {
+          type: Type.NUMBER,
+          description: "Optional auto-off timer in seconds (e.g. 1 for pulse, or 1800 to turn off after 30 min).",
+        },
+        allow_multiple: {
+          type: Type.BOOLEAN,
+          description: "Set true ONLY when the user explicitly asks to control multiple devices at once (e.g. 'close all shutters' or 'turn off all lights'). Default false.",
+        },
+      },
+      required: ["device_query", "action"],
+    },
+  },
+  {
+    name: "shelly_rename_device",
+    description:
+      "Assign or update a custom Hebrew/English friendly name, room, or pulse-relay flag for a local Shelly device in persistent storage.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        device_query: {
+          type: Type.STRING,
+          description: "Exact IP or current name of the Shelly device to update.",
+        },
+        new_name: {
+          type: Type.STRING,
+          description: "New friendly display name (e.g. 'דוד', 'תריס סלון').",
+        },
+        new_room: {
+          type: Type.STRING,
+          description: "Optional room name (e.g. 'סלון', 'מטבח').",
+        },
+        is_pulse: {
+          type: Type.BOOLEAN,
+          description: "Optional: mark true if this switch acts as a momentary pushbutton relay (like the boiler).",
+        },
+      },
+      required: ["device_query"],
     },
   },
   {
@@ -1016,6 +1231,67 @@ export async function executeToolCall(call, chatState, senderName) {
         wasDueLocal: formatLocalDateTime(removed.dueAtIso),
       };
     }
+    if (name === "schedule_job") {
+      const job = addJob(chatState.chatId, {
+        name: String(args.name || ""),
+        cron: String(args.cron || ""),
+        prompt: String(args.prompt || ""),
+        onlyNotifyIfTriggered:
+          args.only_notify_if_triggered === undefined
+            ? true
+            : Boolean(args.only_notify_if_triggered),
+        author: senderName,
+      });
+      return {
+        ok: true,
+        id: job.id,
+        name: job.name,
+        cron: job.cron,
+        onlyNotifyIfTriggered: job.onlyNotifyIfTriggered,
+        nextRunLocal: job.nextRunLocal,
+      };
+    }
+    if (name === "list_jobs") {
+      const items = listChatJobs(chatState.chatId).map((j, i) => ({
+        index: i + 1,
+        name: j.name,
+        cron: j.cron,
+        enabled: j.enabled,
+        onlyNotifyIfTriggered: j.onlyNotifyIfTriggered,
+        nextRunLocal: j.nextRunLocal,
+        lastRunLocal: j.lastRunAt ? formatLocalDateTime(j.lastRunAt) : null,
+        lastStatus: j.lastStatus,
+        prompt: j.prompt,
+      }));
+      return { ok: true, jobs: items };
+    }
+    if (name === "toggle_job") {
+      const updated = toggleChatJobByIndex(
+        chatState.chatId,
+        Number(args.index),
+        Boolean(args.enabled)
+      );
+      if (!updated) return { ok: false, error: "Job index not found." };
+      return {
+        ok: true,
+        name: updated.name,
+        enabled: updated.enabled,
+        nextRunLocal: updated.nextRunLocal,
+      };
+    }
+    if (name === "delete_job") {
+      const removed = deleteChatJobByIndex(chatState.chatId, Number(args.index));
+      if (!removed) return { ok: false, error: "Job index not found." };
+      return { ok: true, deleted: removed.name, cron: removed.cron };
+    }
+    if (name === "run_job_now") {
+      const res = await runChatJobByIndex(chatState.chatId, Number(args.index), {
+        ignoreCondition: Boolean(args.ignore_condition),
+        existingChatState: chatState,
+      });
+      if (!res) return { ok: false, error: "Job index not found." };
+      return res;
+    }
     if (name === "drive_list_files") {
       if (!isGoogleConfigured()) {
         return {
@@ -1222,6 +1498,40 @@ export async function executeToolCall(call, chatState, senderName) {
           })),
         };
       }
+    }
+    if (name === "shelly_discover") {
+      return await discoverShellyDevices({
+        syncCloud: args.sync_cloud === undefined ? true : Boolean(args.sync_cloud),
+      });
+    }
+    if (name === "shelly_list_devices") {
+      return await listShellyDevices({
+        query: args.query ? String(args.query) : "",
+      });
+    }
+    if (name === "shelly_get_status") {
+      return await getShellyLiveStatus({
+        query: args.query ? String(args.query) : "",
+      });
+    }
+    if (name === "shelly_control") {
+      return await controlShellyDevice({
+        deviceQuery: String(args.device_query || ""),
+        action: String(args.action || ""),
+        channel: args.channel !== undefined ? Number(args.channel) : 0,
+        position: args.position !== undefined ? Number(args.position) : null,
+        brightness: args.brightness !== undefined ? Number(args.brightness) : null,
+        timerSec: args.timer_sec !== undefined ? Number(args.timer_sec) : null,
+        allowMultiple: Boolean(args.allow_multiple),
+      });
+    }
+    if (name === "shelly_rename_device") {
+      return await renameShellyDevice({
+        deviceQuery: String(args.device_query || ""),
+        newName: args.new_name ? String(args.new_name) : "",
+        newRoom: args.new_room ? String(args.new_room) : "",
+        isPulse: args.is_pulse !== undefined ? Boolean(args.is_pulse) : undefined,
+      });
     }
     if (name === "whatsapp_digest") {
       const hours = args.hours_override ? Number(args.hours_override) : null;
