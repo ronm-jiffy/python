@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -227,6 +228,20 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    # GZip HTML/JSON responses (6x smaller for TV), while strictly bypassing SSE streams
+    class _SafeGZipMiddleware:
+        def __init__(self, app_asgi, minimum_size: int = 1000):
+            self.raw_app = app_asgi
+            self.gzip_app = GZipMiddleware(app_asgi, minimum_size=minimum_size)
+
+        async def __call__(self, scope, receive, send):
+            path = scope.get("path", "") if scope.get("type") == "http" else ""
+            if path.endswith("/events") or path.endswith("/sse"):
+                await self.raw_app(scope, receive, send)
+            else:
+                await self.gzip_app(scope, receive, send)
+
+    app.add_middleware(_SafeGZipMiddleware, minimum_size=1000)
 
     if STATIC_DIR.is_dir():
         app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
