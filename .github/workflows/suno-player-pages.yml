@@ -1,5 +1,6 @@
-# Publishes the suno_sync static song player to GitHub Pages:
-#   https://<user>.github.io/<repo>/#<driveInfoFileId>
+# Publishes both static apps to GitHub Pages:
+#   - Suno Player: https://<user>.github.io/<repo>/#<driveInfoFileId>
+#   - Catan & Cities and Knights: https://<user>.github.io/<repo>/catan/
 # Setup (once): Settings -> Pages -> Source: "GitHub Actions";
 #               Settings -> Secrets and variables -> Actions -> Variables:
 #                 SUNO_PLAYER_GDRIVE_API_KEY   (Google API key, restricted to Drive API + this site's referrer)
@@ -11,6 +12,7 @@ on:
     branches: [master]
     paths:
       - "suno_sync/web/**"
+      - "catan/**"
       - ".github/workflows/suno-player-pages.yml"
   workflow_dispatch:
 
@@ -32,13 +34,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          sparse-checkout: suno_sync/web
+          sparse-checkout: |
+            suno_sync/web
+            catan
 
-      - name: Build site
+      - name: Build Suno Player site
         env:
           API_KEY: ${{ vars.SUNO_PLAYER_GDRIVE_API_KEY }}
           ALLOW_DOWNLOAD: ${{ vars.SUNO_PLAYER_ALLOW_DOWNLOAD }}
         run: python3 suno_sync/web/build_pages.py _site
+
+      - name: Setup Node.js for Catan
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: catan/package-lock.json
+
+      - name: Test & Build Catan
+        working-directory: catan
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Copy Catan into _site/catan
+        run: |
+          mkdir -p _site/catan
+          cp -r catan/dist/. _site/catan/
 
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
