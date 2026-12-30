@@ -70,6 +70,12 @@ import {
   triggerTuyaScene,
 } from "./tuya.js";
 import {
+  addToWatchlist,
+  callSmartMediaTool,
+  listWatchlist,
+  removeFromWatchlist,
+} from "./smartMedia.js";
+import {
   addWatchedGroupsToChat,
   ensureChatWhatsAppConfig,
   fetchNewMessagesForWatchedGroups,
@@ -915,6 +921,347 @@ export const TOOL_DECLARATIONS = [
         },
       },
       required: ["description", "provider"],
+    },
+  },
+  {
+    name: "media_search",
+    description:
+      "Search movies and TV series via smart-media (typo-tolerant; supports English and Hebrew queries via Cinemeta + IMDb + TMDB). Returns IMDb IDs, titles, years, and media types.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Movie or series name to search for.",
+        },
+        media_type: {
+          type: Type.STRING,
+          description: "Optional filter: 'all' (default), 'movie', or 'series'.",
+        },
+        limit: {
+          type: Type.INTEGER,
+          description: "Max results (1-20, default 8).",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "media_play",
+    description:
+      "Start streaming a movie or TV episode directly on the living-room Samsung QE65Q80T TV via smart-media (4K HDR, Hebrew subtitles, Wake-on-LAN, smart resume, auto next-episode for series). Provide either query or imdb_id.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Movie or series title to search and play (if imdb_id is omitted).",
+        },
+        imdb_id: {
+          type: Type.STRING,
+          description: "Exact IMDb ID starting with 'tt' (e.g. 'tt1375666').",
+        },
+        media_type: {
+          type: Type.STRING,
+          description: "'auto' (default), 'movie', or 'series'.",
+        },
+        season: {
+          type: Type.INTEGER,
+          description: "Optional season number for TV series (omit to auto-pick Continue Watching episode).",
+        },
+        episode: {
+          type: Type.INTEGER,
+          description: "Optional episode number for TV series.",
+        },
+        resume: {
+          type: Type.BOOLEAN,
+          description: "Resume from saved position if available (default true).",
+        },
+        resolution: {
+          type: Type.STRING,
+          description: "Optional resolution preference: 'any' (default), '2160p', or '1080p'.",
+        },
+        subtitle_mode: {
+          type: Type.STRING,
+          description: "'auto' (default — downloads best Hebrew subtitles) or 'none'.",
+        },
+      },
+    },
+  },
+  {
+    name: "media_continue_watching",
+    description:
+      "Get the household's Continue Watching list from smart-media (including synced Stremio history), with next-episode availability, release dates, and saved playback positions.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        include_caught_up: {
+          type: Type.BOOLEAN,
+          description: "Include series with no new aired episodes yet (default false).",
+        },
+      },
+    },
+  },
+  {
+    name: "media_recommendations",
+    description:
+      "Get personalized movie/series recommendations based on household watch history plus trending movies from smart-media.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "media_series_episodes",
+    description:
+      "Get series info, IMDb rating, description, seasons, and episode list (with release dates and aired status) by IMDb ID.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        imdb_id: {
+          type: Type.STRING,
+          description: "IMDb ID starting with 'tt' (get it from media_search first if needed).",
+        },
+        season: {
+          type: Type.INTEGER,
+          description: "Optional season number to filter episodes.",
+        },
+      },
+      required: ["imdb_id"],
+    },
+  },
+  {
+    name: "media_tv_status",
+    description:
+      "Get live Samsung TV status, TorrServer P2P engine status, currently playing title, timestamp position, subtitles, and telemetry.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "media_control",
+    description:
+      "Control active TV playback on smart-media: play (resume), pause, stop (cleans NUC RAM & saves position), or seek (delta seconds like +30/-30 or absolute seconds).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: "'play', 'pause', 'stop', or 'seek'.",
+        },
+        delta: {
+          type: Type.NUMBER,
+          description: "Relative seek offset in seconds (e.g. 60 or -30) when action='seek'.",
+        },
+        seconds: {
+          type: Type.NUMBER,
+          description: "Absolute target timestamp in seconds when action='seek'.",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "media_subtitles",
+    description:
+      "Switch subtitles ('heb', 'eng', 'none'), pick another subtitle version (index), adjust subtitle timing offset (+/- seconds), or run automatic audio-to-subtitle sync during TV playback.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        language: {
+          type: Type.STRING,
+          description: "'heb', 'eng', or 'none' (omit if only adjusting offset or auto_sync).",
+        },
+        index: {
+          type: Type.INTEGER,
+          description: "0-based subtitle candidate index within that language (0 = top ranked, 1 = second, etc.).",
+        },
+        offset_sec: {
+          type: Type.NUMBER,
+          description: "Absolute subtitle timing offset in seconds.",
+        },
+        offset_delta: {
+          type: Type.NUMBER,
+          description: "Relative subtitle shift in seconds (e.g. +0.5 or -1.0).",
+        },
+        auto_sync: {
+          type: Type.BOOLEAN,
+          description: "Set true to automatically align subtitles to live audio speech.",
+        },
+      },
+    },
+  },
+  {
+    name: "media_tv_power",
+    description:
+      "Power control for the living-room Samsung TV via smart-media: 'wake' (Wake-on-LAN), 'power_off' (stops playback & turns TV off), or 'soft_reboot' (resets Tizen & HDMI-eARC audio).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description: "'wake', 'power_off', or 'soft_reboot'.",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "media_download",
+    description:
+      "Pre-download a movie or TV episode to the NUC local library via smart-media (`download_to_server`) for instant, buffer-free Q80T playback later (automatically skips/cancels if already present locally). Provide either query or imdb_id.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Movie or series title to search & download if imdb_id is omitted.",
+        },
+        imdb_id: {
+          type: Type.STRING,
+          description: "Exact IMDb ID starting with 'tt'.",
+        },
+        media_type: {
+          type: Type.STRING,
+          description: "'auto' (default), 'movie', or 'series'.",
+        },
+        season: {
+          type: Type.INTEGER,
+          description: "Optional season number for TV series.",
+        },
+        episode: {
+          type: Type.INTEGER,
+          description: "Optional episode number for TV series.",
+        },
+        resolution: {
+          type: Type.STRING,
+          description: "Optional resolution filter: 'any' (default), '2160p', or '1080p'.",
+        },
+      },
+    },
+  },
+  {
+    name: "media_downloads_status",
+    description:
+      "Get status and progress of active and recent smart-media server downloads plus free disk space on the NUC (`get_downloads`).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: "media_download_cancel",
+    description:
+      "Cancel an active smart-media download job or remove a finished/failed job from the downloads list by job_id (get job_id from media_downloads_status first).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        job_id: {
+          type: Type.STRING,
+          description: "Download job ID to cancel or clear.",
+        },
+      },
+      required: ["job_id"],
+    },
+  },
+  {
+    name: "media_local_library",
+    description:
+      "List verified local movies and TV episodes already downloaded and ready for instant Q80T playback on the NUC (`list_local_library`).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        media_type: {
+          type: Type.STRING,
+          description: "Optional filter: 'all' (default), 'movie', or 'series'.",
+        },
+      },
+    },
+  },
+  {
+    name: "media_earc_diagnose",
+    description:
+      "Diagnose and optionally reset HDMI-eARC audio on the Samsung QE65Q80T TV via smart-media (`diagnose_earc`). Always prefer dry_run=true for read-only diagnostics unless the user explicitly asks to perform an eARC reset.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        soft_reset: {
+          type: Type.BOOLEAN,
+          description: "If true, perform an active eARC / TV soft reset (only when user explicitly requests fixing/resetting audio).",
+        },
+        strategy: {
+          type: Type.STRING,
+          description: "Optional eARC reset strategy supported by smart-media.",
+        },
+        dry_run: {
+          type: Type.BOOLEAN,
+          description: "If true, run non-intrusive diagnostic check without sending reset commands to the TV.",
+        },
+      },
+    },
+  },
+  {
+    name: "media_watchlist_add",
+    description:
+      "Save a movie or TV series to the household's persistent Watchlist ('רשימת צפייה') for later viewing. Automatically resolves IMDb ID, official title, and year via smart-media.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Movie or series title to save (e.g. 'Dune Part Two' or 'Severance').",
+        },
+        imdb_id: {
+          type: Type.STRING,
+          description: "Optional exact IMDb ID if already known.",
+        },
+        media_type: {
+          type: Type.STRING,
+          description: "Optional: 'auto' (default), 'movie', or 'series'.",
+        },
+        note: {
+          type: Type.STRING,
+          description: "Optional short note (e.g. 'המלצה מאיתי', 'לצפות עם הילדים').",
+        },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "media_watchlist_list",
+    description:
+      "List all movies and TV series saved in the household's Watchlist ('רשימת צפייה').",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        media_type: {
+          type: Type.STRING,
+          description: "Optional filter: 'all' (default), 'movie', or 'series'.",
+        },
+      },
+    },
+  },
+  {
+    name: "media_watchlist_remove",
+    description:
+      "Remove a movie or TV series from the household's Watchlist by its 1-based index, title, or IMDb ID.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        index: {
+          type: Type.INTEGER,
+          description: "1-based index from media_watchlist_list.",
+        },
+        query: {
+          type: Type.STRING,
+          description: "Title (or partial title) to remove.",
+        },
+        imdb_id: {
+          type: Type.STRING,
+          description: "Exact IMDb ID to remove.",
+        },
+      },
     },
   },
   {
@@ -1883,6 +2230,112 @@ export async function executeToolCall(call, chatState, senderName) {
         scheduledForLocal: formatLocalDateTime(rem.dueAtIso),
         dueAtIso: rem.dueAtIso,
       };
+    }
+    if (name === "media_search") {
+      return await callSmartMediaTool("search_media", {
+        query: String(args.query || ""),
+        media_type: args.media_type ? String(args.media_type) : "all",
+        limit: args.limit ? Number(args.limit) : 8,
+      });
+    }
+    if (name === "media_play") {
+      const payload = {};
+      if (args.query) payload.query = String(args.query);
+      if (args.imdb_id) payload.imdb_id = String(args.imdb_id);
+      if (args.media_type) payload.media_type = String(args.media_type);
+      if (args.season !== undefined) payload.season = Number(args.season);
+      if (args.episode !== undefined) payload.episode = Number(args.episode);
+      if (args.resume !== undefined) payload.resume = Boolean(args.resume);
+      if (args.resolution) payload.resolution = String(args.resolution);
+      if (args.subtitle_mode) payload.subtitle_mode = String(args.subtitle_mode);
+      return await callSmartMediaTool("play_on_tv", payload);
+    }
+    if (name === "media_continue_watching") {
+      return await callSmartMediaTool("get_continue_watching", {
+        include_caught_up: Boolean(args.include_caught_up),
+      });
+    }
+    if (name === "media_recommendations") {
+      return await callSmartMediaTool("get_recommendations", {});
+    }
+    if (name === "media_series_episodes") {
+      const payload = { imdb_id: String(args.imdb_id || "") };
+      if (args.season !== undefined) payload.season = Number(args.season);
+      return await callSmartMediaTool("get_series_episodes", payload);
+    }
+    if (name === "media_tv_status") {
+      return await callSmartMediaTool("get_tv_status", {});
+    }
+    if (name === "media_control") {
+      const payload = { action: String(args.action || "") };
+      if (args.delta !== undefined) payload.delta = Number(args.delta);
+      if (args.seconds !== undefined) payload.seconds = Number(args.seconds);
+      return await callSmartMediaTool("control_tv_playback", payload);
+    }
+    if (name === "media_subtitles") {
+      const payload = {};
+      if (args.language) payload.language = String(args.language);
+      if (args.index !== undefined) payload.index = Number(args.index);
+      if (args.offset_sec !== undefined) payload.offset_sec = Number(args.offset_sec);
+      if (args.offset_delta !== undefined) payload.offset_delta = Number(args.offset_delta);
+      if (args.auto_sync !== undefined) payload.auto_sync = Boolean(args.auto_sync);
+      return await callSmartMediaTool("set_subtitles", payload);
+    }
+    if (name === "media_tv_power") {
+      return await callSmartMediaTool("tv_power", {
+        action: String(args.action || ""),
+      });
+    }
+    if (name === "media_download") {
+      const payload = {};
+      if (args.query) payload.query = String(args.query);
+      if (args.imdb_id) payload.imdb_id = String(args.imdb_id);
+      if (args.media_type) payload.media_type = String(args.media_type);
+      if (args.season !== undefined) payload.season = Number(args.season);
+      if (args.episode !== undefined) payload.episode = Number(args.episode);
+      if (args.resolution) payload.resolution = String(args.resolution);
+      return await callSmartMediaTool("download_to_server", payload);
+    }
+    if (name === "media_downloads_status") {
+      return await callSmartMediaTool("get_downloads", {});
+    }
+    if (name === "media_download_cancel") {
+      return await callSmartMediaTool("cancel_download", {
+        job_id: String(args.job_id || ""),
+      });
+    }
+    if (name === "media_local_library") {
+      const payload = {};
+      if (args.media_type) payload.media_type = String(args.media_type);
+      return await callSmartMediaTool("list_local_library", payload);
+    }
+    if (name === "media_earc_diagnose") {
+      const payload = {};
+      if (args.soft_reset !== undefined) payload.soft_reset = Boolean(args.soft_reset);
+      if (args.strategy) payload.strategy = String(args.strategy);
+      if (args.dry_run !== undefined) payload.dry_run = Boolean(args.dry_run);
+      return await callSmartMediaTool("diagnose_earc", payload);
+    }
+    if (name === "media_watchlist_add") {
+      return await addToWatchlist({
+        query: String(args.query || ""),
+        imdbId: args.imdb_id ? String(args.imdb_id) : "",
+        mediaType: args.media_type ? String(args.media_type) : "auto",
+        note: args.note ? String(args.note) : "",
+        addedBy: senderName,
+      });
+    }
+    if (name === "media_watchlist_list") {
+      return listWatchlist({
+        mediaType: args.media_type ? String(args.media_type) : "all",
+      });
+    }
+    if (name === "media_watchlist_remove") {
+      return removeFromWatchlist({
+        index: args.index !== undefined ? Number(args.index) : null,
+        query: args.query ? String(args.query) : "",
+        imdbId: args.imdb_id ? String(args.imdb_id) : "",
+      });
     }
     if (name === "tuya_ir_send") {
       return await sendTuyaRemoteCommand({

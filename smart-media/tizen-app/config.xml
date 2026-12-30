@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets"
+        xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://smartmedia.local/SmartMedia"
+        version="1.0.0"
+        viewmodes="maximized">
+    <tizen:application id="SmrtMed001.SmartMedia" package="SmrtMed001" required_version="4.0"/>
+    <author>smart-media</author>
+    <content src="index.html"/>
+    <description>smart-media 4K HDR10/HDR10+ Home P2P Streamer for Samsung Q80T</description>
+    <feature name="http://tizen.org/feature/screen.size.normal.1080.1920"/>
+    <icon src="icon.png"/>
+    <name>smart-media</name>
+    <tizen:metadata key="http://samsung.com/tv/metadata/prelaunch.support" value="true"/>
+    <tizen:privilege name="http://tizen.org/privilege/internet"/>
+    <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+    <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
+    <tizen:profile name="tv-samsung"/>
+    <tizen:setting screen-orientation="landscape"
+                   context-menu="disable"
+                   background-support="disable"
+                   encryption="disable"
+                   install-location="auto"
+                   hwkey-event="enable"
+                   pointing-device-support="disable"/>
+    <access origin="*" subdomains="true"/>
+</widget>

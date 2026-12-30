@@ -8,8 +8,10 @@ services:
     ports:
       # Java & BatyahBot bound strictly to home LAN IPv4
       - "${MINECRAFT_HOST:-10.0.1.238}:${MINECRAFT_PORT:-25565}:25565/tcp"
-      # Bedrock Geyser on loopback — exposed to PS5 via phantom LAN broadcaster on 19132/udp
-      - "127.0.0.1:19134:19132/udp"
+      # Bedrock Geyser bound strictly to home LAN IPv4 (RakNet + NetherNet signaling + WebRTC)
+      - "${MINECRAFT_HOST:-10.0.1.238}:19132:19132/udp"
+      - "${MINECRAFT_HOST:-10.0.1.238}:19132:19132/tcp"
+      - "${MINECRAFT_HOST:-10.0.1.238}:19133:19133/udp"
       # RCON bound strictly to loopback — accessed encrypted over Ed25519 SSH only
       - "127.0.0.1:${MINECRAFT_RCON_PORT:-25575}:25575/tcp"
     security_opt:
@@ -52,13 +54,15 @@ services:
       retries: 20
       start_period: 90s
 
-  phantom:
-    build: ./phantom
-    container_name: minecraft-phantom
+  mcxboxbroadcast:
+    image: ghcr.io/mcxboxbroadcast/standalone:latest
+    container_name: minecraft-mcxboxbroadcast
     restart: unless-stopped
-    network_mode: host
     depends_on:
       - minecraft
-    command: ["-server", "127.0.0.1:19134"]
+    volumes:
+      - ./mcxbox-config:/opt/app/config
+    stdin_open: true
+    tty: true
     security_opt:
       - no-new-privileges:true

@@ -1,0 +1,13 @@
+# Runtime data, tokens, logs, local media & caches
+data/
+logs/
+media/
+.venv/
+.env
+*.db
+*.sqlite3
+*.log
+*.p12
+*.wgt
+__pycache__/
+*.pyc

@@ -1,3 +1,5 @@
 {
-  "name": "minecraft-mcp"
+  "name": "minecraft-mcp",
+  "displayName": "Minecraft MCP (BatyahBot + RCON)",
+  "description": "Local dual MCP servers (minecraft-rcon + BatyahBot) for controlling the home Docker PaperMC server on batyah-server."
 }

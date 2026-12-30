@@ -76,6 +76,12 @@ import {
   syncTuyaDevices,
   triggerTuyaScene,
 } from "./tuya.js";
+import {
+  callSmartMediaTool,
+  formatTvStatusMarkdown,
+  formatWatchlistMarkdown,
+  listWatchlist,
+} from "./smartMedia.js";
 import { getGoogleAuthMode } from "./googleAuth.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
 import { sendFormattedMarkdown } from "./telegramFormat.js";
@@ -203,6 +209,7 @@ bot.command(["start", "help"], async (ctx) => {
       "• /doc [קישור] – חיבור/הצגת מסמך Google Docs של הקבוצה (אפשר גם לבקש ליצור חדש בצ'אט!)",
       "• /cal [ימים | list | set <id>] – הצגת אירועים קרובים מ-Google Calendar או בחירת יומן",
       "• /home [sync | שם חדר/מכשיר] – סטטוס בית חכם (Shelly) וסנכרון שמות מ-Shelly Cloud",
+      "• /tv [list | pause | play | stop | on | off] – שליטה וסטטוס טלוויזיה וסרטים (smart-media)",
       "• /reset – איפוס היסטוריית הצ'אט (בלי למחוק הערות וקבצים שמורים)",
       "• /id – הצגת מזהי המשתמש והקבוצה",
       "",
@@ -817,6 +824,64 @@ bot.command("home", async (ctx) => {
   } catch (err) {
     console.error("Home/Shelly command error:", err);
     await ctx.reply(`שגיאה בגישה לבית החכם: ${err.message}`);
+  }
+});
+
+bot.command("tv", async (ctx) => {
+  const arg = (ctx.match || "").trim().toLowerCase();
+  try {
+    if (arg === "list" || arg === "watchlist") {
+      await sendLongReply(ctx, formatWatchlistMarkdown(listWatchlist()));
+      return;
+    }
+    if (arg === "pause" || arg === "play" || arg === "stop") {
+      const res = await callSmartMediaTool("control_tv_playback", { action: arg });
+      if (!res.ok) {
+        await ctx.reply(`⚠️ ${res.error}`);
+        return;
+      }
+      const labels = { pause: "⏸️ הושהה.", play: "▶️ חודש הניגון.", stop: "⏹️ הופסק הניגון ונשמר המיקום." };
+      await ctx.reply(labels[arg]);
+      return;
+    }
+    if (arg === "on" || arg === "wake") {
+      const res = await callSmartMediaTool("tv_power", { action: "wake" });
+      await ctx.reply(res.ok ? "📺 נשלח Wake-on-LAN להדלקת הטלוויזיה." : `⚠️ ${res.error}`);
+      return;
+    }
+    if (arg === "off" || arg === "power_off") {
+      const res = await callSmartMediaTool("tv_power", { action: "power_off" });
+      await ctx.reply(res.ok ? "📺 הטלוויזיה כובתה והניגון הופסק." : `⚠️ ${res.error}`);
+      return;
+    }
+    if (arg === "reboot") {
+      const res = await callSmartMediaTool("tv_power", { action: "soft_reboot" });
+      await ctx.reply(res.ok ? "🔄 בוצע Soft Reboot לטלוויזיה (איפוס Tizen/eARC)." : `⚠️ ${res.error}`);
+      return;
+    }
+
+    const { status, cw } = await withLiveStatus(
+      ctx,
+      "⏳ בודק סטטוס טלוויזיה ו-smart-media...",
+      async () => {
+        const [status, cw] = await Promise.all([
+          callSmartMediaTool("get_tv_status", {}),
+          callSmartMediaTool("get_continue_watching", { include_caught_up: false }).catch(() => ({
+            items: [],
+          })),
+        ]);
+        return { status, cw };
+      }
+    );
+
+    const wl = listWatchlist();
+    await sendLongReply(
+      ctx,
+      formatTvStatusMarkdown(status, cw?.items || [], wl.count)
+    );
+  } catch (err) {
+    console.error("TV/smart-media command error:", err);
+    await ctx.reply(`שגיאה בגישה ל-smart-media: ${err.message}`);
   }
 });
 

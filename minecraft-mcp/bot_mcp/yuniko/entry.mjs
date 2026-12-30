@@ -363,6 +363,96 @@ function registerSafeChatTools(factory, getBot, messageStore) {
   );
 }
 
+function registerCompanionLoopTool(factory, getBot) {
+  let activeTimer = null;
+  let activeMode = "idle";
+  let activeTarget = null;
+
+  function stopLoop() {
+    if (activeTimer) {
+      clearInterval(activeTimer);
+      activeTimer = null;
+    }
+    try {
+      const bot = getBot();
+      if (bot?.pathfinder) bot.pathfinder.setGoal(null);
+    } catch {
+      // Bot may not be connected yet
+    }
+    activeMode = "idle";
+    activeTarget = null;
+  }
+
+  factory.registerTool(
+    "set-companion-mode",
+    "Toggle BatyahBot's local zero-token autonomous mode: 'idle' (stop), 'follow' (follow a player continuously), or 'wander' (roam nearby safely)",
+    {
+      mode: z.enum(["idle", "follow", "wander"]).describe("Companion mode to activate"),
+      player: z
+        .string()
+        .optional()
+        .describe("Player to follow when mode is 'follow' (default: 'me')"),
+      distance: z
+        .number()
+        .int()
+        .min(1)
+        .max(16)
+        .optional()
+        .describe("Follow distance in blocks when mode is 'follow' (default: 3)"),
+    },
+    async ({ mode, player = "me", distance = 3 }) => {
+      stopLoop();
+      if (mode === "idle") {
+        return factory.createResponse("Companion mode set to 'idle' (stopped autonomous loop).");
+      }
+
+      const bot = getBot();
+      if (mode === "follow") {
+        const resolved = resolveOnlinePlayer(bot, player);
+        if (resolved.error) {
+          return factory.createResponse(resolved.error);
+        }
+        activeMode = "follow";
+        activeTarget = resolved.name;
+        activeTimer = setInterval(() => {
+          try {
+            const b = getBot();
+            const target = b?.players?.[activeTarget]?.entity;
+            if (!b || !b.pathfinder || !target) return;
+            b.pathfinder.setGoal(new goals.GoalFollow(target, distance), true);
+          } catch {
+            // ignore transient ticks
+          }
+        }, 2000);
+        return factory.createResponse(
+          `Companion mode set to 'follow' targeting ${resolved.name} (distance ${distance}, running locally with zero LLM tokens).`
+        );
+      }
+
+      // wander
+      activeMode = "wander";
+      const anchor = bot.entity.position.clone();
+      activeTimer = setInterval(() => {
+        try {
+          const b = getBot();
+          if (!b || !b.pathfinder || b.pathfinder.isMoving()) return;
+          const dx = Math.floor(Math.random() * 17) - 8;
+          const dz = Math.floor(Math.random() * 17) - 8;
+          const tx = Math.floor(anchor.x + dx);
+          const ty = Math.floor(anchor.y);
+          const tz = Math.floor(anchor.z + dz);
+          b.pathfinder.setGoal(new goals.GoalNear(tx, ty, tz, 2));
+        } catch {
+          // ignore transient ticks
+        }
+      }, 6000);
+      return factory.createResponse(
+        `Companion mode set to 'wander' around (${Math.floor(anchor.x)}, ${Math.floor(anchor.y)}, ${Math.floor(anchor.z)}) (running locally with zero LLM tokens).`
+      );
+    }
+  );
+}
+
 async function main() {
   const config = parseConfig();
   const messageStore = new MessageStore();
@@ -389,6 +479,7 @@ async function main() {
   registerCraftingTools(factory, getBot);
   registerFurnaceTools(factory, getBot);
   registerPlayerCompanionTools(factory, getBot);
+  registerCompanionLoopTool(factory, getBot);
 
   process.stdin.on("end", () => {
     connection.cleanup();
