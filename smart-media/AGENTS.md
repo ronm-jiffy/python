@@ -1,5 +1,9 @@
 # smart-media — Agent Workspace Rules
 
+## Cross-Project Coordination (`PM_NOTES.md`)
+- Always read `PM_NOTES.md` at the start of a session for open tasks, known bugs, and messages (`Inbox`) from sibling projects.
+- When finishing a task or changing an interface/port/tool, mark `[x]` in `PM_NOTES.md` and write a short note under `Outbox` so the Project Manager can relay it to other projects.
+
 ## Living Document (`gaps-report`) Workflow
 - **Source of truth in Google Drive:** `antigravity/smart-media/gaps-report` (Google Doc ID: `1u51BnKWp2AUD64f4KxdtplWW_TBRhmzk12kK7CIojW4`).
 - **Read ONLY unimplemented items:** Whenever reading `gaps-report`, ignore all items already marked `✅ [DONE]` (or `[בוצע]`) unless the user explicitly asks to revisit them or investigate a regression. Focus strictly on open / unimplemented items.
