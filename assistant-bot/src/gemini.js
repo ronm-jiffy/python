@@ -1,5 +1,5 @@
 import { GoogleGenAI } from "@google/genai";
-import { listKnowledgeFiles } from "./storage.js";
+import { isAdminChat, listKnowledgeFiles } from "./storage.js";
 import { getNowLocalDescription } from "./reminders.js";
 import { DEFAULT_LOCATION } from "./weather.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
@@ -156,6 +156,7 @@ const CORE_TOOL_NAMES = new Set([
 const DOMAIN_TOOL_PREFIXES = {
   smart_home: ["shelly_", "tuya_", "schedule_smart_home_action"],
   media: ["media_"],
+  spotify: ["spotify_"],
   whatsapp: ["whatsapp_"],
   google_files: ["drive_", "sheet_", "doc_"],
   calendar: ["calendar_"],
@@ -167,6 +168,8 @@ const DOMAIN_PATTERNS = {
     /תדליק|תכבה|הדלק|כבה|אור|אורות|מנור|תאור|לד|תריס|תריסים|דוד|קמין|פרגול|מאוורר|חדר|סלון|מטבח|מרפסת|גינה|משרד|בית חכם|שלי|טויה|חרגול|עגול|shelly|tuya|light|blind|shutter|cover|boiler|fireplace|pergola|fan|porch|living|kitchen|upstairs|bedroom|10\.0\.0\./i,
   media:
     /סרט|סרטים|סדרה|סדרות|פרק|עונה|לצפות|צפייה|לנגן|תנגן|נגן|שים לי|שים לנו|טלוויזיה|טלויזיה|טלוויז|סמסונג|כתוביות|תרגום|סנכרון|סטרמיו|המלצות|המשך צפייה|רשימת צפייה|פאוז|עצור|דלג|הרץ|הורד|הורדה|הורדות|ספריי|מקומי|כונן|דיסק|שטח פנוי|סאונד|סאונדבר|רמקול|איפוס|אין שמע|השמע|\btv\b|movie|series|episode|season|watch|watchlist|\bplay\b|pause|resume|seek|subtitle|stremio|smart.?media|imdb|netflix|torrent|download|library|local|earc|\barc\b|hdmi|soundbar|audio/i,
+  spotify:
+    /ספוטיפיי|ספוטיפי|שיר|שירים|מוזיקה|מוסיקה|פלייליסט|אלבום|זמר|להקה|מנגן|תנגן|לנגן|נגן|שים לי|שים לנו|תשים|שיר הבא|השיר הבא|שיר קודם|העבר שיר|תעביר שיר|לתור|בתור|תור ההשמעה|אחרי זה|ווליום|עוצמ|spotify|song|music|track|playlist|album|artist|shuffle|queue|volume/i,
   whatsapp:
     /וואטסאפ|ווטסאפ|וואטס|קבוצ|סיכום|כיתה|כיתת|גן |בגן|לגן|הורים|מורה|גננת|חוג|בי״ס|בית ספר|צבר|יעל|עופרי|יקינטון|רבין|אמירים|whatsapp|wa_|digest/i,
   google_files:
@@ -174,7 +177,7 @@ const DOMAIN_PATTERNS = {
   calendar:
     /יומן|לו״ז|לוז|פגיש|אירוע|תור |לתור|מסיב|השבוע|מחר |היום |חודש|calendar|event|schedule|meeting/i,
   jobs:
-    /כל יום|כל ערב|כל בוקר|כל שבוע|חוזר|אוטומט|תזמון|משימ|התרא|כביסה|cron|job|recurring/i,
+    /כל יום|כל ערב|כל בוקר|כל שבוע|חוזר|אוטומט|תזמון|תזמן|לתזמן|מתוזמנ|מתוזמן|משימ|התרא|כביסה|cron|job|recurring|scheduled/i,
 };
 
 /**
@@ -240,6 +243,7 @@ export function selectToolsForContext(currentUserText, chatState) {
 function buildSystemInstruction(chatState, { activeDomains, knowledgeFiles }) {
   const includeSmartHome = activeDomains.has("smart_home");
   const includeMedia = activeDomains.has("media");
+  const includeSpotify = activeDomains.has("spotify");
   const includeGoogleFiles = activeDomains.has("google_files");
   const includeCalendar = activeDomains.has("calendar");
   const includeWhatsApp = activeDomains.has("whatsapp");
@@ -257,7 +261,12 @@ function buildSystemInstruction(chatState, { activeDomains, knowledgeFiles }) {
 
   if (includeJobs) {
     lines.push(
-      "Scheduling guidance: use schedule_reminder for one-time text reminders; use schedule_job for recurring schedules or conditional checks."
+      "Scheduling guidance: use schedule_reminder for one-time text reminders; use schedule_job for recurring schedules or conditional checks. When the user asks to list scheduled actions, tasks, or reminders (e.g. 'פעולות מתוזמנות' / 'מה מתוזמן'), ALWAYS call BOTH list_reminders AND list_jobs so neither one-time nor recurring schedules are missed."
+    );
+  }
+  if (isAdminChat(chatState.chatId)) {
+    lines.push(
+      "Admin chat privileges: this chat is an Admin chat. list_jobs and list_reminders return items from ALL groups and chats (each item includes chatTitle). Always mention the group/chat name (chatTitle) next to each scheduled task or reminder when displaying them."
     );
   }
 
@@ -283,6 +292,12 @@ function buildSystemInstruction(chatState, { activeDomains, knowledgeFiles }) {
     lines.push(
       "TV & Media guidance (smart-media on NUC -> Samsung QE65Q80T 4K TV): use `media_play` directly to search & cast a movie or TV episode in one step (auto Wake-on-LAN, 4K HDR, Hebrew subtitles, smart resume; for series without season/episode it auto-picks Continue Watching). Use `media_search`, `media_series_episodes`, `media_continue_watching`, `media_recommendations`, `media_control` (play/pause/stop/seek), `media_subtitles` (heb/eng/none/offset/auto_sync), `media_tv_power` (wake/power_off/soft_reboot), and `media_watchlist_add` / `media_watchlist_list` / `media_watchlist_remove` to save & manage movies/series for later.",
       "Pre-downloads, local library & eARC: use `media_download` to pre-download a movie/episode to the NUC (skips if already local), `media_downloads_status` to check active/recent downloads and free disk space, `media_download_cancel` to cancel/clear a job by job_id, `media_local_library` to list locally verified Q80T files, and `media_earc_diagnose` for HDMI-eARC audio diagnosis/reset (default to `dry_run=true` for checks; only set `soft_reset=true` / `dry_run=false` when the user explicitly asks to reset/fix eARC on the TV)."
+    );
+  }
+
+  if (includeSpotify) {
+    lines.push(
+      "Spotify on TV guidance: whenever the user asks to play a song, music, artist, album, or playlist on the TV (or on Spotify, e.g. 'תנגן לי את השיר X בטלוויזיה' / 'שים מוזיקה בטלוויזיה'), call `spotify_play_on_tv` directly in a single step — it automatically wakes the Samsung Q80T TV if off, launches the Spotify app on the TV, searches Spotify, and starts playback on the TV! Do NOT use `media_play` for songs/music (that is only for movies & TV series). Whenever the user asks to add a song to the queue / play a song next ('תוסיף לתור את X' / 'תנגן את השיר הבא X' / 'שים אחרי זה את X'), call `spotify_control` with `action='queue'` and `query='X'`. Use `spotify_control` for pause/play/next/previous/volume/shuffle/queue, and `spotify_status` to see what is currently playing."
     );
   }
 

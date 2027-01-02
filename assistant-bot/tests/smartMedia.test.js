@@ -3,12 +3,14 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { selectToolsForContext } from "../src/gemini.js";
+import { executeToolCall } from "../src/tools.js";
 import {
   addToWatchlist,
   formatTvStatusMarkdown,
   formatWatchlistMarkdown,
   listWatchlist,
   removeFromWatchlist,
+  resetSmartMediaUrlCache,
 } from "../src/smartMedia.js";
 
 test("selectToolsForContext routes Hebrew and English TV/movie prompts to media tools", () => {
@@ -108,4 +110,66 @@ test("formatTvStatusMarkdown renders active playback and Continue Watching clean
   assert.ok(md.includes("20:50 / 50:00"));
   assert.ok(md.includes("Hebrew #1"));
   assert.ok(md.includes("**Severance S02E04**"));
+});
+
+test("media_control forwards play, pause, stop, and seek (delta & seconds) to control_tv_playback MCP tool", async () => {
+  const originalFetch = globalThis.fetch;
+  const captured = [];
+
+  resetSmartMediaUrlCache();
+  globalThis.fetch = async (url, options = {}) => {
+    const body = JSON.parse(options.body || "{}");
+    captured.push({ url, method: options.method, body });
+    return {
+      ok: true,
+      status: 200,
+      async json() {
+        return {
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            structuredContent: {
+              forwardedAction: body.params?.arguments?.action,
+              arguments: body.params?.arguments,
+            },
+          },
+        };
+      },
+    };
+  };
+
+  try {
+    const chatState = { chatId: "test-media-control" };
+    const cases = [
+      { args: { action: "play" }, expectedArgs: { action: "play" } },
+      { args: { action: "pause" }, expectedArgs: { action: "pause" } },
+      { args: { action: "stop" }, expectedArgs: { action: "stop" } },
+      { args: { action: "seek", delta: 30 }, expectedArgs: { action: "seek", delta: 30 } },
+      { args: { action: "seek", delta: -15 }, expectedArgs: { action: "seek", delta: -15 } },
+      { args: { action: "seek", seconds: 120 }, expectedArgs: { action: "seek", seconds: 120 } },
+    ];
+
+    for (const tc of cases) {
+      const res = await executeToolCall(
+        { name: "media_control", args: tc.args },
+        chatState,
+        "Tester"
+      );
+      assert.equal(res.ok, true);
+      assert.equal(res.forwardedAction, tc.expectedArgs.action);
+      assert.deepEqual(res.arguments, tc.expectedArgs);
+    }
+
+    assert.equal(captured.length, cases.length);
+    for (let i = 0; i < cases.length; i++) {
+      assert.ok(captured[i].url.endsWith("/mcp"));
+      assert.equal(captured[i].method, "POST");
+      assert.equal(captured[i].body.method, "tools/call");
+      assert.equal(captured[i].body.params.name, "control_tv_playback");
+      assert.deepEqual(captured[i].body.params.arguments, cases[i].expectedArgs);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetSmartMediaUrlCache();
+  }
 });

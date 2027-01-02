@@ -4,6 +4,7 @@ import { Type } from "@google/genai";
 import {
   addNote,
   deleteNoteByIndex,
+  isAdminChat,
   readKnowledgeFile,
   rememberLinkedFile,
 } from "./storage.js";
@@ -75,6 +76,11 @@ import {
   listWatchlist,
   removeFromWatchlist,
 } from "./smartMedia.js";
+import {
+  controlSpotifyPlayback,
+  getSpotifyStatus,
+  playSpotifyOnTv,
+} from "./spotify.js";
 import {
   addWatchedGroupsToChat,
   ensureChatWhatsAppConfig,
@@ -271,6 +277,11 @@ export const TOOL_DECLARATIONS = [
           type: Type.BOOLEAN,
           description:
             "If true (default), stay completely silent unless the condition is met. If false, always send the update at the scheduled time.",
+        },
+        stop_at: {
+          type: Type.STRING,
+          description:
+            "Optional end date or timestamp after which the job stops automatically. Accepts YYYY-MM-DD (inclusive until 23:59:59 local time, e.g. '2027-01-08') or ISO-8601 timestamp with timezone offset.",
         },
       },
       required: ["name", "cron", "prompt"],
@@ -1265,6 +1276,76 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
+    name: "spotify_play_on_tv",
+    description:
+      "All-in-one music playback on the living-room Samsung Q80T TV via Spotify: automatically wakes the TV if off (Wake-on-LAN), stops any active movie stream, launches the Spotify app on the TV, searches Spotify for the requested song/artist/album/playlist, waits for the TV to appear on Spotify Connect, and starts playing it directly on the TV.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description:
+            "Song title (and optionally artist), artist name, album name, or playlist name in Hebrew or English (e.g. 'Bohemian Rhapsody Queen', 'עידן רייכל ממעמקים').",
+        },
+        type: {
+          type: Type.STRING,
+          description:
+            "What to search & play: 'track' (default — specific song), 'artist', 'album', or 'playlist'.",
+        },
+        spotify_uri: {
+          type: Type.STRING,
+          description:
+            "Optional exact Spotify URI (e.g. 'spotify:track:...') if already known.",
+        },
+        volume: {
+          type: Type.INTEGER,
+          description: "Optional TV Spotify volume 0-100.",
+        },
+        shuffle: {
+          type: Type.BOOLEAN,
+          description: "Optional shuffle toggle (useful for playlists/albums).",
+        },
+      },
+    },
+  },
+  {
+    name: "spotify_control",
+    description:
+      "Control active Spotify playback on the TV (or active Spotify Connect device): pause, play/resume, next track, previous track, set volume (0-100), toggle shuffle, or add a song to the playback queue.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          description:
+            "'pause', 'play', 'next', 'previous', 'volume', 'shuffle_on', 'shuffle_off', or 'queue'.",
+        },
+        volume: {
+          type: Type.INTEGER,
+          description: "Volume level 0-100 when action='volume'.",
+        },
+        query: {
+          type: Type.STRING,
+          description: "Song name to search and add to queue when action='queue'.",
+        },
+        spotify_uri: {
+          type: Type.STRING,
+          description: "Optional exact Spotify track URI when action='queue'.",
+        },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "spotify_status",
+    description:
+      "Check what is currently playing on Spotify and list available Spotify Connect devices (including the Samsung TV).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
     name: "tuya_ir_send",
     description:
       "Send a button press to a Tuya IR/RF virtual remote (e.g. fireplace/קמין, pergola/פרגולה, outdoor fan/מאוורר).",
@@ -1731,19 +1812,29 @@ export async function executeToolCall(call, chatState, senderName) {
       };
     }
     if (name === "list_reminders") {
-      const items = listChatReminders(chatState.chatId).map((r, i) => ({
-        index: i + 1,
-        type: r.action ? "scheduled_action" : "reminder",
-        text: r.text,
-        dueLocal: formatLocalDateTime(r.dueAtIso),
-        author: r.author,
-      }));
-      return { ok: true, reminders: items };
+      const admin = isAdminChat(chatState.chatId);
+      const items = listChatReminders(chatState.chatId, { allChats: admin }).map(
+        (r, i) => ({
+          index: i + 1,
+          type: r.action ? "scheduled_action" : "reminder",
+          text: r.text,
+          dueLocal: formatLocalDateTime(r.dueAtIso),
+          author: r.author,
+          ...(admin ? { chatId: r.chatId, chatTitle: r.chatTitle } : {}),
+        })
+      );
+      return {
+        ok: true,
+        scope: admin ? "all_chats" : "current_chat",
+        reminders: items,
+      };
     }
     if (name === "cancel_reminder") {
+      const admin = isAdminChat(chatState.chatId);
       const removed = cancelChatReminderByIndex(
         chatState.chatId,
-        Number(args.index)
+        Number(args.index),
+        { allChats: admin }
       );
       if (!removed) return { ok: false, error: "Reminder index not found." };
       return {
@@ -1761,6 +1852,7 @@ export async function executeToolCall(call, chatState, senderName) {
           args.only_notify_if_triggered === undefined
             ? true
             : Boolean(args.only_notify_if_triggered),
+        stopAt: args.stop_at ? String(args.stop_at) : null,
         author: senderName,
       });
       return {
@@ -1769,28 +1861,41 @@ export async function executeToolCall(call, chatState, senderName) {
         name: job.name,
         cron: job.cron,
         onlyNotifyIfTriggered: job.onlyNotifyIfTriggered,
+        stopAtLocal: job.stopAtLocal,
         nextRunLocal: job.nextRunLocal,
       };
     }
     if (name === "list_jobs") {
-      const items = listChatJobs(chatState.chatId).map((j, i) => ({
-        index: i + 1,
-        name: j.name,
-        cron: j.cron,
-        enabled: j.enabled,
-        onlyNotifyIfTriggered: j.onlyNotifyIfTriggered,
-        nextRunLocal: j.nextRunLocal,
-        lastRunLocal: j.lastRunAt ? formatLocalDateTime(j.lastRunAt) : null,
-        lastStatus: j.lastStatus,
-        prompt: j.prompt,
-      }));
-      return { ok: true, jobs: items };
+      const admin = isAdminChat(chatState.chatId);
+      const items = listChatJobs(chatState.chatId, { allChats: admin }).map(
+        (j, i) => ({
+          index: i + 1,
+          name: j.name,
+          cron: j.cron,
+          enabled: j.enabled,
+          expired: j.expired,
+          onlyNotifyIfTriggered: j.onlyNotifyIfTriggered,
+          stopAtLocal: j.stopAtLocal,
+          nextRunLocal: j.nextRunLocal,
+          lastRunLocal: j.lastRunAt ? formatLocalDateTime(j.lastRunAt) : null,
+          lastStatus: j.lastStatus,
+          prompt: j.prompt,
+          ...(admin ? { chatId: j.chatId, chatTitle: j.chatTitle } : {}),
+        })
+      );
+      return {
+        ok: true,
+        scope: admin ? "all_chats" : "current_chat",
+        jobs: items,
+      };
     }
     if (name === "toggle_job") {
+      const admin = isAdminChat(chatState.chatId);
       const updated = toggleChatJobByIndex(
         chatState.chatId,
         Number(args.index),
-        Boolean(args.enabled)
+        Boolean(args.enabled),
+        { allChats: admin }
       );
       if (!updated) return { ok: false, error: "Job index not found." };
       return {
@@ -1801,14 +1906,21 @@ export async function executeToolCall(call, chatState, senderName) {
       };
     }
     if (name === "delete_job") {
-      const removed = deleteChatJobByIndex(chatState.chatId, Number(args.index));
+      const admin = isAdminChat(chatState.chatId);
+      const removed = deleteChatJobByIndex(
+        chatState.chatId,
+        Number(args.index),
+        { allChats: admin }
+      );
       if (!removed) return { ok: false, error: "Job index not found." };
       return { ok: true, deleted: removed.name, cron: removed.cron };
     }
     if (name === "run_job_now") {
+      const admin = isAdminChat(chatState.chatId);
       const res = await runChatJobByIndex(chatState.chatId, Number(args.index), {
         ignoreCondition: Boolean(args.ignore_condition),
         existingChatState: chatState,
+        allChats: admin,
       });
       if (!res) return { ok: false, error: "Job index not found." };
       return res;
@@ -2336,6 +2448,26 @@ export async function executeToolCall(call, chatState, senderName) {
         query: args.query ? String(args.query) : "",
         imdbId: args.imdb_id ? String(args.imdb_id) : "",
       });
+    }
+    if (name === "spotify_play_on_tv") {
+      return await playSpotifyOnTv({
+        query: args.query ? String(args.query) : "",
+        type: args.type ? String(args.type) : "track",
+        spotifyUri: args.spotify_uri ? String(args.spotify_uri) : "",
+        volume: args.volume !== undefined ? Number(args.volume) : null,
+        shuffle: args.shuffle !== undefined ? Boolean(args.shuffle) : null,
+      });
+    }
+    if (name === "spotify_control") {
+      return await controlSpotifyPlayback({
+        action: String(args.action || ""),
+        volume: args.volume !== undefined ? Number(args.volume) : null,
+        query: args.query ? String(args.query) : "",
+        spotifyUri: args.spotify_uri ? String(args.spotify_uri) : "",
+      });
+    }
+    if (name === "spotify_status") {
+      return await getSpotifyStatus();
     }
     if (name === "tuya_ir_send") {
       return await sendTuyaRemoteCommand({

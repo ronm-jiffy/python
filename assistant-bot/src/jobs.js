@@ -4,6 +4,7 @@ import { Cron } from "croner";
 import { TIMEZONE, formatLocalDateTime } from "./reminders.js";
 import {
   appendHistory,
+  getChatTitlesMap,
   loadChatState,
   recordUsage,
   withChatLock,
@@ -62,11 +63,67 @@ function getCurrentMinuteSlot() {
   return `${map.year}-${map.month}-${map.day}T${map.hour}:${map.minute}`;
 }
 
+function localEndOfDayToIso(yyyyMmDd) {
+  const [y, m, d] = yyyyMmDd.split("-").map(Number);
+  const guessMs = Date.UTC(y, m - 1, d, 23, 59, 59);
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(guessMs));
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const hr = map.hour === "24" ? 0 : Number(map.hour);
+  const localAsUtcMs = Date.UTC(
+    Number(map.year),
+    Number(map.month) - 1,
+    Number(map.day),
+    hr,
+    Number(map.minute),
+    Number(map.second)
+  );
+  const offsetMs = localAsUtcMs - guessMs;
+  return new Date(guessMs - offsetMs).toISOString();
+}
+
+export function parseStopAt(stopAt) {
+  if (stopAt === undefined || stopAt === null || String(stopAt).trim() === "") {
+    return { ok: true, stopAtIso: null };
+  }
+  const raw = String(stopAt).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const iso = localEndOfDayToIso(raw);
+    const ts = Date.parse(iso);
+    if (Number.isNaN(ts)) {
+      return { ok: false, error: `Invalid stop_at date: "${raw}".` };
+    }
+    return { ok: true, stopAtIso: iso };
+  }
+  const ts = Date.parse(raw);
+  if (Number.isNaN(ts)) {
+    return {
+      ok: false,
+      error: `Invalid stop_at format: "${raw}". Use YYYY-MM-DD (e.g. '2027-01-08') or ISO-8601 timestamp.`,
+    };
+  }
+  return { ok: true, stopAtIso: new Date(ts).toISOString() };
+}
+
+export function isJobExpired(job) {
+  if (!job?.stopAtIso) return false;
+  const ts = Date.parse(job.stopAtIso);
+  return !Number.isNaN(ts) && Date.now() > ts;
+}
+
 /**
  * Validates a 5-field Cron expression in the bot's local timezone and enforces
  * a minimum interval guardrail to prevent over-polling / quota exhaustion.
  */
-export function validateCronExpression(cronExpr) {
+export function validateCronExpression(cronExpr, { stopAt = null } = {}) {
   const clean = String(cronExpr || "").trim().replace(/\s+/g, " ");
   if (!clean) {
     return { ok: false, error: "Cron expression cannot be empty." };
@@ -79,6 +136,15 @@ export function validateCronExpression(cronExpr) {
       error:
         "Cron expression must have exactly 5 fields: 'minute hour day-of-month month day-of-week' (e.g. '0 18 * * *' for daily at 18:00).",
     };
+  }
+
+  const parsedStop = parseStopAt(stopAt);
+  if (!parsedStop.ok) {
+    return { ok: false, error: parsedStop.error };
+  }
+  const stopAtIso = parsedStop.stopAtIso;
+  if (stopAtIso && Date.parse(stopAtIso) <= Date.now()) {
+    return { ok: false, error: "stop_at must be in the future." };
   }
 
   let cron;
@@ -108,17 +174,40 @@ export function validateCronExpression(cronExpr) {
     }
   }
 
+  let firstRun = nextRuns[0];
+  if (stopAtIso) {
+    const bounded = new Cron(clean, {
+      timezone: TIMEZONE,
+      paused: true,
+      stopAt: new Date(stopAtIso),
+    });
+    firstRun = bounded.nextRun();
+    bounded.stop();
+    if (!firstRun) {
+      return {
+        ok: false,
+        error: "Cron expression has no upcoming run times before stop_at.",
+      };
+    }
+  }
+
   return {
     ok: true,
     normalizedCron: clean,
-    nextRunIso: nextRuns[0].toISOString(),
-    nextRunLocal: formatLocalDateTime(nextRuns[0].toISOString()),
+    stopAtIso,
+    stopAtLocal: stopAtIso ? formatLocalDateTime(stopAtIso) : null,
+    nextRunIso: firstRun.toISOString(),
+    nextRunLocal: formatLocalDateTime(firstRun.toISOString()),
   };
 }
 
-export function getNextRunLocal(cronExpr) {
+export function getNextRunLocal(cronExpr, stopAtIso = null) {
   try {
-    const cron = new Cron(cronExpr, { timezone: TIMEZONE, paused: true });
+    const opts = { timezone: TIMEZONE, paused: true };
+    if (stopAtIso) {
+      opts.stopAt = new Date(stopAtIso);
+    }
+    const cron = new Cron(cronExpr, opts);
     const next = cron.nextRun();
     cron.stop();
     return next ? formatLocalDateTime(next.toISOString()) : "";
@@ -133,18 +222,33 @@ export function isSilentJobResponse(text) {
   return clean === NO_ALERT_SENTINEL || clean.includes(NO_ALERT_SENTINEL);
 }
 
-export function listChatJobs(chatId) {
+export function listChatJobs(chatId, { allChats = false } = {}) {
+  const titles = allChats ? getChatTitlesMap() : null;
   return loadAllJobs()
-    .filter((j) => String(j.chatId) === String(chatId))
-    .map((j) => ({
-      ...j,
-      nextRunLocal: j.enabled ? getNextRunLocal(j.cron) : "(מושהה)",
-    }));
+    .filter((j) => allChats || String(j.chatId) === String(chatId))
+    .map((j) => {
+      const expired = isJobExpired(j);
+      const next =
+        !j.enabled
+          ? "(מושהה)"
+          : expired
+            ? "(הסתיים)"
+            : getNextRunLocal(j.cron, j.stopAtIso) || "(הסתיים)";
+      return {
+        ...j,
+        ...(allChats
+          ? { chatTitle: titles.get(String(j.chatId)) || String(j.chatId) }
+          : {}),
+        expired,
+        stopAtLocal: j.stopAtIso ? formatLocalDateTime(j.stopAtIso) : null,
+        nextRunLocal: next,
+      };
+    });
 }
 
 export function addJob(
   chatId,
-  { name, cron, prompt, onlyNotifyIfTriggered = true, author = "" } = {}
+  { name, cron, prompt, onlyNotifyIfTriggered = true, author = "", stopAt = null } = {}
 ) {
   const cleanName = String(name || "").trim();
   const cleanPrompt = String(prompt || "").trim();
@@ -158,7 +262,7 @@ export function addJob(
     );
   }
 
-  const check = validateCronExpression(cron);
+  const check = validateCronExpression(cron, { stopAt });
   if (!check.ok) {
     throw new Error(check.error);
   }
@@ -171,6 +275,7 @@ export function addJob(
     prompt: cleanPrompt,
     onlyNotifyIfTriggered: Boolean(onlyNotifyIfTriggered),
     enabled: true,
+    ...(check.stopAtIso ? { stopAtIso: check.stopAtIso } : {}),
     author: String(author || "").trim(),
     createdAt: new Date().toISOString(),
     lastRunAt: null,
@@ -187,12 +292,19 @@ export function addJob(
 
   return {
     ...job,
+    expired: false,
+    stopAtLocal: check.stopAtLocal,
     nextRunLocal: check.nextRunLocal,
   };
 }
 
-export function toggleChatJobByIndex(chatId, oneBasedIndex, enabled) {
-  const chatJobs = listChatJobs(chatId);
+export function toggleChatJobByIndex(
+  chatId,
+  oneBasedIndex,
+  enabled,
+  { allChats = false } = {}
+) {
+  const chatJobs = listChatJobs(chatId, { allChats });
   const idx = Number(oneBasedIndex) - 1;
   if (!Number.isInteger(idx) || idx < 0 || idx >= chatJobs.length) {
     return null;
@@ -206,14 +318,25 @@ export function toggleChatJobByIndex(chatId, oneBasedIndex, enabled) {
   saveAllJobs(all);
   syncJobSchedule(found);
 
+  const expired = isJobExpired(found);
   return {
     ...found,
-    nextRunLocal: found.enabled ? getNextRunLocal(found.cron) : "(מושהה)",
+    expired,
+    stopAtLocal: found.stopAtIso ? formatLocalDateTime(found.stopAtIso) : null,
+    nextRunLocal: !found.enabled
+      ? "(מושהה)"
+      : expired
+        ? "(הסתיים)"
+        : getNextRunLocal(found.cron, found.stopAtIso) || "(הסתיים)",
   };
 }
 
-export function deleteChatJobByIndex(chatId, oneBasedIndex) {
-  const chatJobs = listChatJobs(chatId);
+export function deleteChatJobByIndex(
+  chatId,
+  oneBasedIndex,
+  { allChats = false } = {}
+) {
+  const chatJobs = listChatJobs(chatId, { allChats });
   const idx = Number(oneBasedIndex) - 1;
   if (!Number.isInteger(idx) || idx < 0 || idx >= chatJobs.length) {
     return null;
@@ -253,6 +376,11 @@ export async function executeJobById(
 
   if (!manual && !job.enabled) {
     return { ok: true, status: "skipped_disabled" };
+  }
+
+  if (!manual && isJobExpired(job)) {
+    unscheduleJob(job.id);
+    return { ok: true, status: "skipped_expired" };
   }
 
   const slot = getCurrentMinuteSlot();
@@ -347,17 +475,19 @@ export async function executeJobById(
 export async function runChatJobByIndex(
   chatId,
   oneBasedIndex,
-  { ignoreCondition = false, existingChatState = null } = {}
+  { ignoreCondition = false, existingChatState = null, allChats = false } = {}
 ) {
-  const chatJobs = listChatJobs(chatId);
+  const chatJobs = listChatJobs(chatId, { allChats });
   const idx = Number(oneBasedIndex) - 1;
   if (!Number.isInteger(idx) || idx < 0 || idx >= chatJobs.length) {
     return null;
   }
-  return executeJobById(chatJobs[idx].id, {
+  const target = chatJobs[idx];
+  const sameChat = String(target.chatId) === String(chatId);
+  return executeJobById(target.id, {
     manual: true,
     ignoreCondition,
-    existingChatState,
+    existingChatState: sameChat ? existingChatState : null,
   });
 }
 
@@ -372,12 +502,16 @@ function unscheduleJob(jobId) {
 function syncJobSchedule(job) {
   unscheduleJob(job.id);
   if (!runtimeBot || !runtimeAgentExecutor) return;
-  if (!job.enabled) return;
+  if (!job.enabled || isJobExpired(job)) return;
 
   try {
+    const opts = { timezone: TIMEZONE, protect: true };
+    if (job.stopAtIso) {
+      opts.stopAt = new Date(job.stopAtIso);
+    }
     const task = new Cron(
       job.cron,
-      { timezone: TIMEZONE, protect: true },
+      opts,
       () => {
         executeJobById(job.id, { manual: false }).catch((err) => {
           console.error(`Cron callback error for ${job.id}:`, err.message);
@@ -397,7 +531,7 @@ export function startJobsLoop(bot, agentExecutor) {
   const jobs = loadAllJobs();
   let scheduledCount = 0;
   for (const job of jobs) {
-    if (job.enabled) {
+    if (job.enabled && !isJobExpired(job)) {
       syncJobSchedule(job);
       scheduledCount += 1;
     }

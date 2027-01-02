@@ -49,6 +49,11 @@ test("selectToolsForContext keeps payload lean and loads only matching domain to
   assert.ok(calSel.tools.some((t) => t.name === "calendar_list_events"));
   assert.ok(!calSel.tools.some((t) => t.name === "shelly_control"));
 
+  const jobsSel = selectToolsForContext("הצג את רשימת הפעולות המתוזמנות", emptyState);
+  assert.ok(jobsSel.activeDomains.has("jobs"));
+  assert.ok(jobsSel.tools.some((t) => t.name === "list_jobs"));
+  assert.ok(jobsSel.tools.some((t) => t.name === "list_reminders"));
+
   const plainSel = selectToolsForContext("מה נשמע?", emptyState);
   assert.equal(plainSel.activeDomains.size, 0);
   assert.ok(plainSel.tools.length <= 10);

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { sendFormattedMarkdown } from "./telegramFormat.js";
-import { writeJsonAtomic } from "./storage.js";
+import { getChatTitlesMap, writeJsonAtomic } from "./storage.js";
 
 const DATA_DIR = path.resolve("data");
 const REMINDERS_FILE = path.join(DATA_DIR, "reminders.json");
@@ -54,10 +54,16 @@ export function getNowLocalDescription() {
   return `${formatted} (${TIMEZONE}, UTC: ${now.toISOString()})`;
 }
 
-export function listChatReminders(chatId) {
+export function listChatReminders(chatId, { allChats = false } = {}) {
+  const titles = allChats ? getChatTitlesMap() : null;
   return loadAllReminders()
-    .filter((r) => String(r.chatId) === String(chatId))
-    .sort((a, b) => Date.parse(a.dueAtIso) - Date.parse(b.dueAtIso));
+    .filter((r) => allChats || String(r.chatId) === String(chatId))
+    .sort((a, b) => Date.parse(a.dueAtIso) - Date.parse(b.dueAtIso))
+    .map((r) =>
+      allChats
+        ? { ...r, chatTitle: titles.get(String(r.chatId)) || String(r.chatId) }
+        : r
+    );
 }
 
 export function addReminder(chatId, text, dueAtIso, author = "", extra = {}) {
@@ -84,8 +90,12 @@ export function addReminder(chatId, text, dueAtIso, author = "", extra = {}) {
   return reminder;
 }
 
-export function cancelChatReminderByIndex(chatId, oneBasedIndex) {
-  const chatReminders = listChatReminders(chatId);
+export function cancelChatReminderByIndex(
+  chatId,
+  oneBasedIndex,
+  { allChats = false } = {}
+) {
+  const chatReminders = listChatReminders(chatId, { allChats });
   const idx = oneBasedIndex - 1;
   if (idx < 0 || idx >= chatReminders.length) {
     return null;

@@ -5,6 +5,7 @@ import {
   appendHistory,
   deleteNoteByIndex,
   getGlobalUsage,
+  isAdminChat,
   loadChatState,
   recordRateLimit,
   recordUsage,
@@ -300,22 +301,27 @@ bot.command("delnote", async (ctx) => {
 });
 
 bot.command("reminders", async (ctx) => {
-  const items = listChatReminders(ctx.chat.id);
+  const admin = isAdminChat(ctx.chat.id);
+  const items = listChatReminders(ctx.chat.id, { allChats: admin });
   if (items.length === 0) {
     await ctx.reply(
-      "אין כרגע תזכורות מתוזמנות לקבוצה הזו.\nאפשר פשוט לכתוב לי למשל: \"תזכיר לנו מחר ב-19:00 לעשות צ'ק-אין\"."
+      admin
+        ? "אין כרגע תזכורות מתוזמנות באף צ'אט.\nאפשר פשוט לכתוב לי למשל: \"תזכיר לנו מחר ב-19:00 לעשות צ'ק-אין\"."
+        : "אין כרגע תזכורות מתוזמנות לקבוצה הזו.\nאפשר פשוט לכתוב לי למשל: \"תזכיר לנו מחר ב-19:00 לעשות צ'ק-אין\"."
     );
     return;
   }
   const list = items
     .map((r, i) => {
       const icon = r.action ? "⚡" : "⏰";
-      return `${i + 1}. ${icon} ${formatLocalDateTime(r.dueAtIso)} — ${r.text}`;
+      const chatBadge = admin && r.chatTitle ? ` *(${r.chatTitle})*` : "";
+      return `${i + 1}. ${icon} ${formatLocalDateTime(r.dueAtIso)}${chatBadge} — ${r.text}`;
     })
     .join("\n");
+  const title = admin ? "תזכורות פתוחות (כל הצ'אטים):" : "תזכורות פתוחות בקבוצה:";
   await sendLongReply(
     ctx,
-    `תזכורות פתוחות בקבוצה:\n\n${list}\n\nלביטול תזכורת: /delreminder <מספר>`
+    `${title}\n\n${list}\n\nלביטול תזכורת: /delreminder <מספר>`
   );
 });
 
@@ -325,7 +331,8 @@ bot.command("delreminder", async (ctx) => {
     await ctx.reply("כתבו מספר תזכורת לביטול, למשל: /delreminder 1");
     return;
   }
-  const removed = cancelChatReminderByIndex(ctx.chat.id, num);
+  const admin = isAdminChat(ctx.chat.id);
+  const removed = cancelChatReminderByIndex(ctx.chat.id, num, { allChats: admin });
   if (!removed) {
     await ctx.reply("לא נמצאה תזכורת עם המספר הזה.");
     return;
@@ -336,30 +343,38 @@ bot.command("delreminder", async (ctx) => {
 });
 
 bot.command("jobs", async (ctx) => {
-  const items = listChatJobs(ctx.chat.id);
+  const admin = isAdminChat(ctx.chat.id);
+  const items = listChatJobs(ctx.chat.id, { allChats: admin });
   if (items.length === 0) {
     await ctx.reply(
-      "אין כרגע משימות חוזרות/תנאיות בקבוצה הזו.\nאפשר לבקש בשפה טבעית, למשל:\n\"כל ערב ב-18:00 תבדוק אם צפוי גשם מחר בפרדס חנה, ורק אם כן תתריע להכניס את הכביסה\""
+      admin
+        ? "אין כרגע משימות חוזרות/תנאיות באף צ'אט.\nאפשר לבקש בשפה טבעית, למשל:\n\"כל ערב ב-18:00 תבדוק אם צפוי גשם מחר בפרדס חנה, ורק אם כן תתריע להכניס את הכביסה\""
+        : "אין כרגע משימות חוזרות/תנאיות בקבוצה הזו.\nאפשר לבקש בשפה טבעית, למשל:\n\"כל ערב ב-18:00 תבדוק אם צפוי גשם מחר בפרדס חנה, ורק אם כן תתריע להכניס את הכביסה\""
     );
     return;
   }
 
   const lines = items.map((j, i) => {
-    const stateIcon = j.enabled ? "🟢" : "⏸️";
+    const stateIcon = !j.enabled ? "⏸️" : j.expired ? "🏁" : "🟢";
     const condLabel = j.onlyNotifyIfTriggered ? "תנאי (שקט אם לא מתקיים)" : "תמיד שולח";
+    const untilPart = j.stopAtLocal ? ` | עד: ${j.stopAtLocal}` : "";
+    const chatBadge = admin && j.chatTitle ? ` *(${j.chatTitle})*` : "";
     const lastRun = j.lastRunAt
       ? `${formatLocalDateTime(j.lastRunAt)} (${j.lastStatus})`
       : "טרם רץ";
     return [
-      `${i + 1}. ${stateIcon} **${j.name}**`,
-      `   • תזמון: \`${j.cron}\` | ריצה הבאה: ${j.nextRunLocal || "—"}`,
+      `${i + 1}. ${stateIcon} **${j.name}**${chatBadge}`,
+      `   • תזמון: \`${j.cron}\` | ריצה הבאה: ${j.nextRunLocal || "—"}${untilPart}`,
       `   • מצב: ${condLabel} | ריצה אחרונה: ${lastRun}`,
     ].join("\n");
   });
 
+  const heading = admin
+    ? "⚙️ **משימות מתוזמנות (כל הצ'אטים):**"
+    : "⚙️ **משימות מתוזמנות בקבוצה:**";
   await sendLongReply(
     ctx,
-    `⚙️ **משימות מתוזמנות בקבוצה:**\n\n${lines.join("\n\n")}\n\nלבדיקה מיידית: \`/runjob <מספר>\` | למחיקה: \`/deljob <מספר>\``
+    `${heading}\n\n${lines.join("\n\n")}\n\nלבדיקה מיידית: \`/runjob <מספר>\` | למחיקה: \`/deljob <מספר>\``
   );
 });
 
@@ -369,7 +384,8 @@ bot.command("deljob", async (ctx) => {
     await ctx.reply("כתבו מספר משימה למחיקה מרשימת /jobs, למשל: /deljob 1");
     return;
   }
-  const removed = deleteChatJobByIndex(ctx.chat.id, num);
+  const admin = isAdminChat(ctx.chat.id);
+  const removed = deleteChatJobByIndex(ctx.chat.id, num, { allChats: admin });
   if (!removed) {
     await ctx.reply("לא נמצאה משימה עם המספר הזה.");
     return;
@@ -383,8 +399,9 @@ bot.command("runjob", async (ctx) => {
     await ctx.reply("כתבו מספר משימה להרצה מיידית, למשל: /runjob 1");
     return;
   }
+  const admin = isAdminChat(ctx.chat.id);
   const res = await withLiveStatus(ctx, "⏳ מריץ את המשימה המתוזמנת...", () =>
-    runChatJobByIndex(ctx.chat.id, num)
+    runChatJobByIndex(ctx.chat.id, num, { allChats: admin })
   );
   if (!res) {
     await ctx.reply("לא נמצאה משימה עם המספר הזה.");

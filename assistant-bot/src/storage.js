@@ -79,6 +79,40 @@ export function getKnowledgeDir(chatId) {
   return dir;
 }
 
+export function isAdminChat(chatId) {
+  const raw = process.env.ADMIN_CHAT_IDS || "";
+  if (!raw.trim()) return false;
+  const ids = raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return ids.includes(String(chatId));
+}
+
+export function getChatTitlesMap() {
+  ensureDirs();
+  const map = new Map();
+  try {
+    const files = fs.readdirSync(CHATS_DIR).filter((f) => f.endsWith(".json"));
+    for (const file of files) {
+      try {
+        const parsed = JSON.parse(
+          fs.readFileSync(path.join(CHATS_DIR, file), "utf8")
+        );
+        const id = String(parsed.chatId || file.replace(/\.json$/, ""));
+        if (id && parsed.title) {
+          map.set(id, String(parsed.title));
+        }
+      } catch {
+        // ignore unreadable chat file
+      }
+    }
+  } catch {
+    // ignore missing dir
+  }
+  return map;
+}
+
 export function loadChatState(chatId, fallbackTitle = "", isPrivate = false) {
   const filePath = getChatFilePath(chatId);
   if (fs.existsSync(filePath)) {

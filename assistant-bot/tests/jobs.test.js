@@ -6,8 +6,10 @@ import {
   NO_ALERT_SENTINEL,
   addJob,
   deleteChatJobByIndex,
+  isJobExpired,
   isSilentJobResponse,
   listChatJobs,
+  parseStopAt,
   toggleChatJobByIndex,
   validateCronExpression,
 } from "../src/jobs.js";
@@ -64,6 +66,64 @@ test("jobs CRUD lifecycle works per chat", () => {
     const deleted = deleteChatJobByIndex(testChatId, 1);
     assert.equal(deleted.id, created.id);
     assert.equal(listChatJobs(testChatId).length, 0);
+  } finally {
+    if (hadFile && backup !== null) {
+      fs.writeFileSync(jobsFile, backup, "utf8");
+    } else if (fs.existsSync(jobsFile)) {
+      fs.unlinkSync(jobsFile);
+    }
+  }
+});
+
+test("stopAt supports date-only YYYY-MM-DD and ISO timestamps and stops expired jobs", () => {
+  const empty = parseStopAt(null);
+  assert.equal(empty.ok, true);
+  assert.equal(empty.stopAtIso, null);
+
+  const dateOnly = parseStopAt("2030-01-08");
+  assert.equal(dateOnly.ok, true);
+  assert.ok(dateOnly.stopAtIso);
+
+  const invalid = parseStopAt("not-a-date");
+  assert.equal(invalid.ok, false);
+
+  const past = validateCronExpression("10 7 * * 0-5", { stopAt: "2020-01-01" });
+  assert.equal(past.ok, false);
+  assert.ok(past.error.includes("future"));
+
+  const valid = validateCronExpression("10 7 * * 0-5", { stopAt: "2030-01-08" });
+  assert.equal(valid.ok, true);
+  assert.ok(valid.stopAtIso);
+  assert.ok(valid.stopAtLocal);
+
+  assert.equal(isJobExpired({ stopAtIso: "2020-01-01T00:00:00.000Z" }), true);
+  assert.equal(isJobExpired({ stopAtIso: "2030-01-08T21:59:59.000Z" }), false);
+  assert.equal(isJobExpired({}), false);
+
+  const testChatId = `test-stopat-${Date.now()}`;
+  const jobsFile = path.resolve("data", "jobs.json");
+  const hadFile = fs.existsSync(jobsFile);
+  const backup = hadFile ? fs.readFileSync(jobsFile, "utf8") : null;
+
+  try {
+    const created = addJob(testChatId, {
+      name: "פתיחת תריסים",
+      cron: "10 7 * * 0-5",
+      prompt: "פתח תריסים",
+      onlyNotifyIfTriggered: false,
+      stopAt: "2030-01-08",
+    });
+    assert.ok(created.stopAtIso);
+    assert.ok(created.stopAtLocal);
+    assert.equal(created.expired, false);
+
+    const listed = listChatJobs(testChatId);
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].stopAtIso, created.stopAtIso);
+    assert.equal(listed[0].expired, false);
+
+    const allListed = listChatJobs("some-other-admin-chat", { allChats: true });
+    assert.ok(allListed.some((j) => j.id === created.id && j.chatTitle));
   } finally {
     if (hadFile && backup !== null) {
       fs.writeFileSync(jobsFile, backup, "utf8");
