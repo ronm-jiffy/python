@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+dist/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+vault.enc
+
+# Local database & scraped raw financial data (NEVER commit!)
+data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Logs & OS files
+logs/
+*.log
+.DS_Store
