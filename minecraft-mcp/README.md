@@ -5,7 +5,7 @@ Self-contained Minecraft dual-MCP project for controlling a Dockerized home Pape
 - **Local Laptop (`C:\Python\minecraft-mcp`)**:
   - `minecraft-rcon`: Python FastMCP server (`.venv\`) for instant bulk builds, commands, teleports, items, and world backups.
   - `minecraft-bot`: Mineflayer Bot MCP (`BatyahBot`, `.runtime\node\`) via `bot_mcp\launcher.mjs` (Option A `yuniko` active; Option B `companion` slot pre-wired with zero config changes).
-- **Home Server (`batyah-server:~/python/minecraft-mcp`)**:
+- **Home Server (`batyah-server:~/projects/minecraft-mcp`)**:
   - Dockerized PaperMC (`itzg/minecraft-server:java21`) with auto-installed `Geyser`, `Floodgate`, `ViaVersion`, and `ViaBackwards`.
 
 ## Quick Start
@@ -39,4 +39,4 @@ Self-contained Minecraft dual-MCP project for controlling a Dockerized home Pape
 
 ## Security & Backups
 - **LAN only:** Do **not** port-forward `25565`, `19132`, or `25575` on your router (`online-mode=false`).
-- **World backups:** Ask the agent to run `backup_world` (or run `ssh batyah-server /home/misgav/python/minecraft-mcp/backup.sh`) before major builds.
+- **World backups:** Ask the agent to run `backup_world` (or run `ssh batyah-server /home/misgav/projects/minecraft-mcp/backup.sh`) before major builds.

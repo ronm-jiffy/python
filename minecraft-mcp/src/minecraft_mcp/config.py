@@ -62,6 +62,6 @@ def get_settings() -> Settings:
         primary_player=os.getenv("PRIMARY_PLAYER", "").strip(),
         player_aliases=_parse_aliases(os.getenv("PLAYER_ALIASES", "")),
         ssh_host=os.getenv("SSH_HOST", "batyah-server"),
-        remote_dir=os.getenv("REMOTE_DIR", "/home/misgav/python/minecraft-mcp"),
+        remote_dir=os.getenv("REMOTE_DIR", "/home/misgav/projects/minecraft-mcp"),
         max_fill_blocks=int(os.getenv("MAX_FILL_BLOCKS", "32768")),
     )

@@ -3,7 +3,7 @@
 Self-contained project in **`C:\Python\minecraft-mcp`** for controlling a Dockerized home Minecraft server on **`batyah-server` (`10.0.1.238`)** from your **Windows laptop** while playing on **PS5** from the couch.
 
 - **Local PC (Laptop):** Runs both MCP servers (`minecraft-rcon` in Python + `minecraft-bot` in portable Node.js) locally via stdio inside `C:\Python\minecraft-mcp`. Nothing is stored in `C:\Users`.
-- **Home Server (`batyah-server`):** Runs only the Dockerized PaperMC server (+ Geyser, Floodgate, ViaVersion, ViaBackwards) inside `~/python/minecraft-mcp`.
+- **Home Server (`batyah-server`):** Runs only the Dockerized PaperMC server (+ Geyser, Floodgate, ViaVersion, ViaBackwards) inside `~/projects/minecraft-mcp`.
 
 ---
 
@@ -27,7 +27,7 @@ Self-contained project in **`C:\Python\minecraft-mcp`** for controlling a Docker
                                             ▼  ▼  ▼
 ┌─────────────────────────────────────────────────────────────┐
 │  batyah-server (Ubuntu, 10.0.1.238)                         │
-│  ~/python/minecraft-mcp/docker-compose.yml                  │
+│  ~/projects/minecraft-mcp/docker-compose.yml                │
 │    └── container: minecraft (itzg/minecraft-server:java21)  │
 │          ├── PaperMC (2G–4G RAM, online-mode=false)         │
 │          ├── Ports: 25565/TCP, 19132/UDP, 25575/TCP (LAN)   │
@@ -60,12 +60,11 @@ C:\Python\minecraft-mcp\
 │       └── server.py         # Local Python FastMCP server (stdio)
 ├── bot_mcp\
 │   └── package.json          # Local install of github:yuniko-software/minecraft-mcp-server
-├── server\                   # Deployed to batyah-server:~/python/minecraft-mcp
-│   ├── docker-compose.yml    # itzg/minecraft-server:java21 (Paper + Geyser/Floodgate/Via*)
-│   └── backup.sh             # Safe RCON save-off/save-all -> tar.gz to ./backups/ -> save-on
+├── docker-compose.yml        # itzg/minecraft-server:java21 (Paper + Geyser/Floodgate/Via*) + mcxboxbroadcast
+├── backup.sh                 # Safe RCON save-off/save-all -> tar.gz to ./backups/ -> save-on
 ├── scripts\
 │   ├── setup_local.ps1       # Creates .venv (Python) + portable Node.js in .runtime\node\ + installs bot_mcp
-│   ├── deploy_server.ps1     # Syncs server\ & .env to batyah-server:~/python/minecraft-mcp & runs docker compose up -d
+│   ├── deploy_server.ps1     # Syncs docker-compose.yml, backup.sh & .env to batyah-server:~/projects/minecraft-mcp & runs docker compose up -d
 │   └── verify.py             # End-to-end test from laptop (RCON /list & /time, scoped /fill, port checks)
 ├── .venv\                    # (gitignored) Self-contained Python virtualenv
 └── .runtime\node\            # (gitignored) Self-contained portable Node.js for minecraft-bot
@@ -75,7 +74,7 @@ C:\Python\minecraft-mcp\
 
 ## 3. Component Design
 
-### A. Home Server (`server/docker-compose.yml` on `batyah-server`)
+### A. Home Server (`docker-compose.yml` on `batyah-server`)
 - **Image:** `itzg/minecraft-server:java21`
 - **Key settings:**
   - `EULA: "TRUE"`
@@ -90,7 +89,7 @@ C:\Python\minecraft-mcp\
   - `25565/TCP` — Java clients & local `minecraft-bot` (`AIBot`)
   - `19132/UDP` — PS5 / Bedrock via Geyser
   - `25575/TCP` — RCON for local `minecraft-rcon` on the laptop (LAN only)
-- **Persistence:** `./data:/data` and `./backups:/backups` inside `~/python/minecraft-mcp` on `batyah-server`.
+- **Persistence:** `./data:/data` and `./backups:/backups` inside `~/projects/minecraft-mcp` on `batyah-server`.
 
 ### B. Local Python RCON MCP (`src/minecraft_mcp/`)
 Runs directly on the Windows laptop inside `C:\Python\minecraft-mcp\.venv` (compatible with Python 3.10+).
@@ -137,14 +136,14 @@ Follows the exact same pattern as `C:\Python\roblox-mcp`:
 ## 4. Security & Safety
 
 - **LAN only:** Never port-forward `25565`, `19132`, or `25575` on the home router (`online-mode=false`).
-- **Credentials in `.env` only:** `RCON_PASSWORD` is generated locally, stored in gitignored `.env`, and read by both `server/docker-compose.yml` and `src/minecraft_mcp/server.py`.
+- **Credentials in `.env` only:** `RCON_PASSWORD` is generated locally, stored in gitignored `.env`, and read by both `docker-compose.yml` and `src/minecraft_mcp/server.py`.
 - **Backup before mass edits:** `backup_world` snapshots `world`, `world_nether`, and `world_the_end` cleanly on `batyah-server` before big builds.
 
 ---
 
 ## 5. Verification Plan
 
-1. Deploy `server/docker-compose.yml` to `batyah-server:~/python/minecraft-mcp` and confirm PaperMC + `Geyser`, `Floodgate`, `ViaVersion`, `ViaBackwards` reach `Done!`.
+1. Deploy `docker-compose.yml` to `batyah-server:~/projects/minecraft-mcp` and confirm PaperMC + `Geyser`, `Floodgate`, `ViaVersion`, `ViaBackwards` reach `Done!`.
 2. Run `scripts/setup_local.ps1` on the laptop to build `.venv` and `.runtime\node` inside `C:\Python\minecraft-mcp`.
 3. Run `scripts/verify.py` from the laptop:
    - Verify RCON TCP `10.0.1.238:25575` (`/list`, `/time query daytime`).

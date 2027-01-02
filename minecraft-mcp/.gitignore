@@ -16,5 +16,6 @@ __pycache__/
 # Server runtime data & backups
 data/
 backups/
+mcxbox-config/
 server/data/
 server/backups/

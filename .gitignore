@@ -6,3 +6,16 @@
 
 __pycache__/
 *.pyc
+
+# Defense-in-depth secrets & local runtime ignores
+.env
+.env.*
+!.env.example
+secrets/
+*.sqlite*
+*.db
+.venv/
+node_modules/
+*.log
+.DS_Store
+Thumbs.db
