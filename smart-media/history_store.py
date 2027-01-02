@@ -139,6 +139,7 @@ class HistoryStore:
         source: str = "local",
         updated_at: Optional[float] = None,
         only_if_newer: bool = False,
+        preserve_further_progress: bool = False,
     ) -> None:
         """Insert or update watch progress for a movie or series episode (supports rewatch & torrent cache)."""
         imdb_clean = imdb_id.strip()
@@ -212,6 +213,11 @@ class HistoryStore:
                     new_times = max(prev_times, eff_watched)
                 new_dur = dur if dur > 0 else float(existing["duration_sec"])
                 dismissed = 0 if source == "local" else int(existing["dismissed"])
+                existing_pos = float(existing["position_sec"] or 0.0)
+                existing_completed = int(existing["completed"] or 0)
+                eff_pos = pos
+                if preserve_further_progress and existing_completed == 0 and existing_pos > pos and is_done == 0:
+                    eff_pos = existing_pos
 
                 conn.execute(
                     """
@@ -222,7 +228,7 @@ class HistoryStore:
                     WHERE imdb_id=? AND media_type=? AND season=? AND episode=?
                     """,
                     (
-                        new_title, new_year, new_poster, new_genres, pos, new_dur,
+                        new_title, new_year, new_poster, new_genres, eff_pos, new_dur,
                         is_done, new_times, new_hash, new_torrent_json, source, dismissed, ts,
                         imdb_clean, media_type, s_num, e_num,
                     ),
@@ -433,7 +439,8 @@ class HistoryStore:
             rows = conn.execute(
                 """
                 SELECT * FROM watch_history
-                WHERE completed = 1 OR times_watched > 0 OR position_sec >= 300
+                WHERE media_type IN ('movie', 'series')
+                  AND (completed = 1 OR times_watched > 0 OR position_sec >= 300)
                 ORDER BY updated_at DESC
                 LIMIT 200
                 """

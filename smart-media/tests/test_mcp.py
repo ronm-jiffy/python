@@ -6,7 +6,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 try:
     from fastapi.testclient import TestClient
@@ -129,6 +129,7 @@ class TestSmartMediaMCP(unittest.TestCase):
             patch("mcp_server.search_titles", return_value=[mock_title]),
             patch("mcp_server.get_title_metadata", return_value=mock_title),
             patch("mcp_server.fetch_torrentio_streams", return_value=[mock_stream]),
+            patch("mcp_server.fetch_torrentsdb_streams", return_value=[]),
             patch("playback_manager.PlaybackManager.start_playback", side_effect=fake_start_playback),
         ):
             res = self._rpc(
@@ -159,6 +160,54 @@ class TestSmartMediaMCP(unittest.TestCase):
         self.assertEqual(bad.status_code, 200)
         self.assertIn("error", bad.json())
         self.assertEqual(bad.json()["error"]["code"], -32601)
+
+    def test_mcp_control_tv_playback_play_pause_seek_stop_real_pm(self) -> None:
+        """Regression test against real PlaybackManager methods (remote_play/remote_pause/remote_seek/stop)."""
+        fake_dlna = MagicMock()
+
+        with patch("playback_manager.PlaybackManager._require_dlna", return_value=fake_dlna):
+            # play
+            res_play = self._rpc("tools/call", {"name": "control_tv_playback", "arguments": {"action": "play"}})
+            self.assertEqual(res_play.status_code, 200)
+            body_play = res_play.json()["result"]
+            self.assertFalse(body_play["isError"], body_play)
+            self.assertEqual(body_play["structuredContent"]["status"], "playing")
+            fake_dlna.play.assert_called_once()
+
+            # pause
+            res_pause = self._rpc("tools/call", {"name": "control_tv_playback", "arguments": {"action": "pause"}})
+            self.assertEqual(res_pause.status_code, 200)
+            body_pause = res_pause.json()["result"]
+            self.assertFalse(body_pause["isError"], body_pause)
+            self.assertEqual(body_pause["structuredContent"]["status"], "paused")
+            fake_dlna.pause.assert_called_once()
+
+            # seek (absolute seconds)
+            res_seek_abs = self._rpc(
+                "tools/call",
+                {"name": "control_tv_playback", "arguments": {"action": "seek", "seconds": 120}},
+            )
+            self.assertEqual(res_seek_abs.status_code, 200)
+            body_seek_abs = res_seek_abs.json()["result"]
+            self.assertFalse(body_seek_abs["isError"], body_seek_abs)
+            self.assertEqual(fake_dlna.seek.call_count, 1)
+
+            # seek (relative delta)
+            res_seek_delta = self._rpc(
+                "tools/call",
+                {"name": "control_tv_playback", "arguments": {"action": "seek", "delta": 30}},
+            )
+            self.assertEqual(res_seek_delta.status_code, 200)
+            body_seek_delta = res_seek_delta.json()["result"]
+            self.assertFalse(body_seek_delta["isError"], body_seek_delta)
+            self.assertEqual(fake_dlna.seek.call_count, 2)
+
+            # stop
+            res_stop = self._rpc("tools/call", {"name": "control_tv_playback", "arguments": {"action": "stop"}})
+            self.assertEqual(res_stop.status_code, 200)
+            body_stop = res_stop.json()["result"]
+            self.assertFalse(body_stop["isError"], body_stop)
+            self.assertEqual(body_stop["structuredContent"]["status"], "idle")
 
 
 if __name__ == "__main__":

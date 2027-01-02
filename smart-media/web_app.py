@@ -28,17 +28,28 @@ from pydantic import BaseModel, Field
 from app_logger import get_log_file_path, get_logger, read_recent_logs
 from config import Config
 from download_manager import DownloadManager
-from earc_diagnostics import ProbeResult, diagnose_earc_health, perform_earc_soft_reset
+from earc_diagnostics import (
+    EarcAutoHealWatchdog,
+    ProbeResult,
+    control_ambeo_calibration,
+    diagnose_earc_health,
+    get_ambeo_calibration_status,
+    perform_earc_soft_reset,
+    restart_ambeo_soundbar,
+)
 
 web_logger = get_logger("web_app")
 from history_store import HistoryStore, extract_release_group
 from local_media import LocalMediaIndex
 from mcp_server import mount_mcp_routes
+from memories_index import MemoriesIndex
 from media_search import (
     build_series_episode_catalog,
+    fetch_all_torrent_streams,
     fetch_cinemeta_raw_meta,
     fetch_prowlarr_streams,
     fetch_torrentio_streams,
+    fetch_torrentsdb_streams,
     format_release_date,
     get_title_metadata,
     resolve_series_episode_status,
@@ -53,7 +64,7 @@ from stremio_sync import (
     read_stremio_link,
     sync_stremio_to_store,
 )
-from subtitles import fetch_opensubtitles_v3
+from subtitles import fetch_all_subtitles, fetch_opensubtitles_v3
 from tv_control import get_tv_info, power_off_tv, send_remote_key, soft_reboot_tv, wake_on_lan
 
 
@@ -78,7 +89,8 @@ class PlayRequest(BaseModel):
     prebuffer_mb: float = 35.0
     fail_fast_sec: float = 16.0
     auto_fallback: bool = True
-    resume_from_sec: float = 0.0
+    resume_from_sec: Optional[float] = None
+    from_start: bool = False
     max_attempts: int = 20
 
 
@@ -128,9 +140,18 @@ class SettingsUpdateRequest(BaseModel):
 
 
 class EarcSoftResetRequest(BaseModel):
-    strategy: str = "auto"  # "auto" | "audio_toggle" | "soft_reboot"
+    strategy: str = "auto"  # "auto" | "audio_toggle" | "ambeo_reboot" | "soft_reboot"
     dry_run: bool = False
     hold_seconds: float = 3.5
+
+
+class AmbeoActionRequest(BaseModel):
+    dry_run: bool = False
+
+
+class AmbeoCalibrationRequest(BaseModel):
+    action: str = "start"  # "start" | "stop"
+    dry_run: bool = False
 
 
 class LocalFoldersRequest(BaseModel):
@@ -161,6 +182,22 @@ class DismissHistoryRequest(BaseModel):
     media_type: str = "movie"
     season: Optional[int] = None
     episode: Optional[int] = None
+
+
+class MemoriesReindexRequest(BaseModel):
+    force: bool = False
+    generate_thumbs: bool = True
+
+
+class MemoryUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    year: Optional[int] = None
+    date: Optional[str] = None
+    location: Optional[str] = None
+    category: Optional[str] = None
+    collection: Optional[str] = None
+    tags: Optional[List[str]] = None
+    is_raw: Optional[bool] = None
 
 
 def _serialize_scored(item: ScoredCandidate, rank: Optional[int] = None) -> Dict[str, Any]:
@@ -200,6 +237,8 @@ def create_app(
     history_store: Optional[HistoryStore] = None,
     local_media: Optional[LocalMediaIndex] = None,
     download_manager: Optional[DownloadManager] = None,
+    memories_index: Optional[MemoriesIndex] = None,
+    start_watchdog: bool = False,
 ) -> FastAPI:
     cfg = config or Config()
     store = history_store or (manager.history_store if manager else HistoryStore())
@@ -214,6 +253,14 @@ def create_app(
         ts_client=pm.ts_client,
     )
     pm.download_manager = dm
+    mem = memories_index or MemoriesIndex()
+
+    earc_watchdog = EarcAutoHealWatchdog(
+        get_tv_ip=lambda: cfg.tv_ip,
+        get_ambeo_ip=lambda: store.get_setting("ambeo_ip").strip() or cfg.ambeo_ip,
+    )
+    if start_watchdog:
+        earc_watchdog.start()
 
     app = FastAPI(title="smart-media", version="5.1")
     app.state.config = cfg
@@ -221,6 +268,8 @@ def create_app(
     app.state.local_media = lm
     app.state.manager = pm
     app.state.downloads = dm
+    app.state.memories = mem
+    app.state.earc_watchdog = earc_watchdog
 
     app.add_middleware(
         CORSMiddleware,
@@ -346,11 +395,18 @@ def create_app(
         candidates = []
         try:
             candidates.extend(
-                fetch_torrentio_streams(imdb_id, media_type=type, season=season, episode=episode)
+                fetch_all_torrent_streams(
+                    imdb_id,
+                    media_type=type,
+                    season=season,
+                    episode=episode,
+                    primary_fn=fetch_torrentio_streams,
+                    backup_fn=fetch_torrentsdb_streams,
+                )
             )
         except Exception as exc:
             if local_hit is None:
-                raise HTTPException(status_code=502, detail=f"Torrentio lookup failed: {exc}") from exc
+                raise HTTPException(status_code=502, detail=f"Torrent lookup failed: {exc}") from exc
 
         if cfg.prowlarr_url and cfg.prowlarr_api_key and meta:
             try:
@@ -504,9 +560,9 @@ def create_app(
         episode: Optional[int] = Query(None, ge=1),
         release_hint: str = Query(""),
     ) -> Dict[str, Any]:
-        """Return only Hebrew & English subtitles (Hebrew first, then English)."""
+        """Return Hebrew (Wizdom + OpenSubtitles) & English subtitles (Hebrew first, then English)."""
         try:
-            subs = fetch_opensubtitles_v3(
+            subs = fetch_all_subtitles(
                 imdb_id=imdb_id,
                 media_type=type,
                 season=season,
@@ -517,7 +573,7 @@ def create_app(
         except Exception:
             subs = []
 
-        heb_subs = [s for s in subs if s.lang == "heb"][:15]
+        heb_subs = [s for s in subs if s.lang == "heb"][:20]
         eng_subs = [s for s in subs if s.lang == "eng"][:15]
         combined = heb_subs + eng_subs
 
@@ -531,8 +587,12 @@ def create_app(
                     "id": s.sub_id,
                     "lang": s.lang,
                     "lang_label": "עברית" if s.lang == "heb" else "English",
+                    "source": s.source,
                     "url": s.url,
-                    "release_name": s.release_name or (f"עברית #{i}" if s.lang == "heb" else f"English #{i}"),
+                    "release_name": (
+                        f"[Wizdom] {s.release_name}" if s.source == "wizdom" and s.release_name
+                        else (s.release_name or (f"עברית #{i}" if s.lang == "heb" else f"English #{i}"))
+                    ),
                     "fps": s.fps,
                     "score": s.score,
                 }
@@ -560,6 +620,7 @@ def create_app(
                 fail_fast_sec=req.fail_fast_sec,
                 auto_fallback=req.auto_fallback,
                 resume_from_sec=req.resume_from_sec,
+                from_start=req.from_start,
                 max_attempts=req.max_attempts,
             )
         except Exception as exc:
@@ -709,7 +770,7 @@ def create_app(
 
     @app.get("/api/home")
     def api_home() -> Dict[str, Any]:
-        cw_raw = store.get_continue_watching(limit=16)
+        cw_raw = store.get_continue_watching(limit=36)
 
         def _enrich_cw_item(item: Dict[str, Any]) -> Dict[str, Any]:
             enriched = dict(item)
@@ -718,6 +779,19 @@ def create_app(
             enriched.setdefault("upcoming", False)
             enriched.setdefault("release_date", "")
             enriched.setdefault("episode_title", "")
+            if enriched.get("media_type") == "memory":
+                raw_id = str(enriched.get("imdb_id") or "")
+                mem_id = raw_id[4:] if raw_id.startswith("mem_") else raw_id
+                enriched["memory_id"] = mem_id
+                mem_item = mem.get_item(mem_id)
+                if mem_item is not None:
+                    enriched["title"] = mem_item.get("title") or enriched.get("title")
+                    enriched["year"] = str(mem_item.get("year") or enriched.get("year") or "")
+                    enriched["poster"] = mem_item.get("thumb_url") or enriched.get("poster") or ""
+                    enriched["location"] = mem_item.get("location") or ""
+                    enriched["collection"] = mem_item.get("collection") or ""
+                    enriched["available"] = Path(str(mem_item.get("file_path") or "")).is_file()
+                return enriched
             try:
                 raw_meta = fetch_cinemeta_raw_meta(enriched["imdb_id"], media_type=enriched["media_type"], timeout=4.0)
                 if enriched["media_type"] == "series":
@@ -754,9 +828,16 @@ def create_app(
         unavailable_cw = [x for x in cw_enriched if not x.get("available", True)]
         cw = available_cw + unavailable_cw
 
+        cw_series = [x for x in cw if x.get("media_type") == "series"]
+        cw_movies = [x for x in cw if x.get("media_type") == "movie"]
+        cw_memories = [x for x in cw if x.get("media_type") == "memory"]
+
         rec_bundle = build_home_recommendations(store=store, limit=12)
         return {
             "continue_watching": cw,
+            "continue_watching_series": cw_series,
+            "continue_watching_movies": cw_movies,
+            "continue_watching_memories": cw_memories,
             "recommendations": rec_bundle["recommendations"],
             "trending_movies": rec_bundle["trending_movies"],
             "trending_series": rec_bundle["trending_series"],
@@ -907,6 +988,47 @@ def create_app(
             dry_run=False,
         )
 
+    @app.post("/api/earc/ambeo-restart")
+    def api_earc_ambeo_restart(req: AmbeoActionRequest = AmbeoActionRequest()) -> Dict[str, Any]:
+        ambeo_ip = _effective_ambeo_ip()
+        if not ambeo_ip:
+            raise HTTPException(status_code=400, detail="כתובת ה-IP של ה-AMBEO Soundbar לא מוגדרת בהגדרות.")
+        if req.dry_run:
+            return {"ok": True, "dry_run": True, "ip": ambeo_ip, "action": "restart"}
+        try:
+            return restart_ambeo_soundbar(ambeo_ip=ambeo_ip)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"AMBEO restart failed: {exc}") from exc
+
+    @app.get("/api/earc/ambeo-calibration")
+    def api_earc_ambeo_calibration_status() -> Dict[str, Any]:
+        ambeo_ip = _effective_ambeo_ip()
+        if not ambeo_ip:
+            return {"configured": False, "status": "unconfigured", "progress": 0}
+        try:
+            return get_ambeo_calibration_status(ambeo_ip=ambeo_ip)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"AMBEO calibration query failed: {exc}") from exc
+
+    @app.get("/api/earc/watchdog")
+    def api_earc_watchdog_status() -> Dict[str, Any]:
+        return earc_watchdog.get_status()
+
+    @app.post("/api/earc/ambeo-calibration")
+    def api_earc_ambeo_calibration_control(req: AmbeoCalibrationRequest = AmbeoCalibrationRequest()) -> Dict[str, Any]:
+        ambeo_ip = _effective_ambeo_ip()
+        if not ambeo_ip:
+            raise HTTPException(status_code=400, detail="כתובת ה-IP של ה-AMBEO Soundbar לא מוגדרת בהגדרות.")
+        act = req.action.strip().lower()
+        if act not in ("start", "stop"):
+            raise HTTPException(status_code=400, detail="action must be 'start' or 'stop'")
+        if req.dry_run:
+            return {"ok": True, "dry_run": True, "ip": ambeo_ip, "action": act}
+        try:
+            return control_ambeo_calibration(ambeo_ip=ambeo_ip, action=act)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"AMBEO calibration '{act}' failed: {exc}") from exc
+
     # --- Section 7 & 4c: Local Media Index, Mapped Storage & Seek Thumbnails ---
 
     @app.get("/api/local/storage")
@@ -950,6 +1072,88 @@ def create_app(
         data = json.loads(meta_path.read_text(encoding="utf-8"))
         data["image_url"] = f"/api/local/thumbs/{media_id}.jpg"
         return data
+
+    # --- Family Memories Index & Playback ---
+
+    @app.get("/api/memories")
+    def api_memories_list(
+        q: str = Query(""),
+        year: Optional[int] = Query(None),
+        location: str = Query(""),
+        category: str = Query(""),
+        collection: str = Query(""),
+        include_raw: bool = Query(False),
+    ) -> Dict[str, Any]:
+        return mem.query(
+            q=q,
+            year=year,
+            location=location,
+            category=category,
+            collection=collection,
+            include_raw=include_raw,
+        )
+
+    @app.post("/api/memories/reindex")
+    def api_memories_reindex(req: MemoriesReindexRequest = MemoriesReindexRequest()) -> Dict[str, Any]:
+        try:
+            summary = mem.scan_and_index(
+                generate_thumbs=req.generate_thumbs,
+                force_reprobe=req.force,
+            )
+            return {"ok": True, "summary": summary}
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.patch("/api/memories/{memory_id}")
+    def api_memories_update(memory_id: str, req: MemoryUpdateRequest) -> Dict[str, Any]:
+        patch = req.model_dump(exclude_none=True)
+        updated = mem.update_item(memory_id, patch)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Memory item not found")
+        return {"ok": True, "item": updated}
+
+    @app.post("/api/memories/{memory_id}/play")
+    def api_memories_play(
+        memory_id: str,
+        resume_from_sec: Optional[float] = Query(None, ge=0.0),
+        from_start: bool = Query(False),
+    ) -> Dict[str, Any]:
+        item = mem.get_item(memory_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Memory item not found")
+        file_path = str(item.get("file_path") or "")
+        if not Path(file_path).is_file():
+            raise HTTPException(status_code=404, detail=f"Memory file missing on disk: {file_path}")
+        try:
+            dur_min = max(1.0, float(item.get("duration_sec") or 0.0) / 60.0)
+            return pm.start_playback(
+                title=str(item.get("title") or item.get("filename") or "Memory"),
+                imdb_id=f"mem_{memory_id}",
+                candidates=[],
+                year=str(item.get("year") or ""),
+                poster=str(item.get("thumb_url") or ""),
+                media_type="memory",
+                runtime_minutes=dur_min,
+                subtitle_mode="none",
+                resume_from_sec=resume_from_sec,
+                from_start=from_start,
+                direct_local_file=file_path,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/memories/thumb/{memory_id}.jpg")
+    def api_memories_thumb(memory_id: str) -> FileResponse:
+        thumb = mem.ensure_thumbnail(memory_id)
+        if thumb is None or not thumb.is_file():
+            raise HTTPException(status_code=404, detail="Memory thumbnail not found")
+        return FileResponse(
+            str(thumb),
+            media_type="image/jpeg",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
 
     # --- Section 7 & 2c: Pre-Download to Server ---
 
@@ -1033,4 +1237,4 @@ def create_app(
     return app
 
 
-app = create_app()
+app = create_app(start_watchdog=True)

@@ -10,4 +10,4 @@ export SMART_MEDIA_SERVER_PORT="${SMART_MEDIA_SERVER_PORT:-8765}"
 export SMART_MEDIA_TORRSERVER_URL="${SMART_MEDIA_TORRSERVER_URL:-http://127.0.0.1:8090}"
 export SMART_MEDIA_WEB_PORT="${SMART_MEDIA_WEB_PORT:-8088}"
 
-exec .venv/bin/uvicorn web_app:app --host 0.0.0.0 --port "${SMART_MEDIA_WEB_PORT}"
+exec .venv/bin/uvicorn web_app:app --host 0.0.0.0 --port "${SMART_MEDIA_WEB_PORT}" --timeout-graceful-shutdown 3

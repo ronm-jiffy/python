@@ -238,7 +238,31 @@ class DownloadManager:
                 "SELECT * FROM download_jobs ORDER BY created_at DESC LIMIT ?",
                 (limit,),
             ).fetchall()
-            return [self._row_to_dict(r) for r in rows]
+            jobs = [self._row_to_dict(r) for r in rows]
+        if self.store is not None:
+            for j in jobs:
+                if j.get("status") == "completed" and j.get("imdb_id"):
+                    try:
+                        prog = self.store.get_item_progress(
+                            imdb_id=j["imdb_id"],
+                            media_type=j.get("media_type") or "movie",
+                            season=j.get("season"),
+                            episode=j.get("episode"),
+                        )
+                        if (
+                            prog
+                            and not prog.get("completed")
+                            and float(prog.get("position_sec") or 0.0) >= 15.0
+                            and (float(prog.get("duration_sec") or 0.0) == 0.0 or float(prog.get("progress_pct") or 0.0) < 92.0)
+                        ):
+                            j["saved_progress"] = {
+                                "position_sec": prog["position_sec"],
+                                "duration_sec": prog["duration_sec"],
+                                "progress_pct": prog["progress_pct"],
+                            }
+                    except Exception:
+                        pass
+        return jobs
 
     def _update_job(self, job_id: str, event_type: str = "update", **fields: Any) -> Optional[Dict[str, Any]]:
         if not fields:

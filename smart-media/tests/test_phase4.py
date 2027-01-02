@@ -161,7 +161,7 @@ class TestWebAppEndpoints(unittest.TestCase):
         ]
         with patch("web_app.get_title_metadata", return_value=None), patch(
             "web_app.fetch_torrentio_streams", return_value=fake_cands
-        ):
+        ), patch("web_app.fetch_torrentsdb_streams", return_value=[]):
             resp = self.client.get("/api/streams/tt1375666?type=movie")
         self.assertEqual(resp.status_code, 200)
         body = resp.json()

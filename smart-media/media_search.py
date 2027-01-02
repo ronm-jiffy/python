@@ -1,7 +1,8 @@
-"""Movie/Series search (Cinemeta) and torrent discovery (Torrentio + optional Prowlarr)."""
+"""Movie/Series search (Cinemeta) and torrent discovery (Torrentio + TorrentsDB + optional Prowlarr)."""
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import difflib
 import json
 import os
@@ -18,6 +19,7 @@ from quality_scorer import TorrentCandidate
 
 CINEMETA_BASE = "https://v3-cinemeta.strem.io"
 TORRENTIO_BASE = "https://torrentio.strem.fun"
+TORRENTSDB_BASE = "https://torrentsdb.com"
 IMDB_SUGGEST_BASE = "https://v3.sg.media-imdb.com/suggestion/x"
 TMDB_BASE = "https://api.themoviedb.org/3"
 TMDB_IMG_BASE = "https://image.tmdb.org/t/p/w342"
@@ -27,14 +29,16 @@ _meta_cache: Dict[str, Tuple[float, Optional[dict]]] = {}
 
 DEFAULT_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) smart-media/1.0"
 
-# Fast public trackers appended to magnets to speed up peer discovery in TorrServer
+# Fast, verified public trackers appended to magnets to speed up peer discovery in TorrServer
 DEFAULT_TRACKERS = (
     "udp://tracker.opentrackr.org:1337/announce",
     "udp://open.stealth.si:80/announce",
     "udp://tracker.torrent.eu.org:451/announce",
     "udp://exodus.desync.com:6969/announce",
-    "udp://tracker.moeking.me:6969/announce",
+    "udp://open.demonii.com:1337/announce",
+    "udp://tracker.dler.org:6969/announce",
     "udp://explodie.org:6969/announce",
+    "udp://tracker.tiny-vps.com:6969/announce",
     "http://tracker.opentrackr.org:1337/announce",
 )
 
@@ -577,8 +581,8 @@ def get_title_metadata(
     )
 
 
-def parse_torrentio_stream(stream: dict) -> Optional[TorrentCandidate]:
-    """Parse a single Torrentio JSON stream object into a TorrentCandidate."""
+def parse_torrentio_stream(stream: dict, default_provider: str = "Torrentio") -> Optional[TorrentCandidate]:
+    """Parse a single Stremio-protocol torrent stream (Torrentio / TorrentsDB) into a TorrentCandidate."""
     info_hash = str(stream.get("infoHash") or "").strip().lower()
     if len(info_hash) != 40:
         return None
@@ -623,7 +627,7 @@ def parse_torrentio_stream(stream: dict) -> Optional[TorrentCandidate]:
         file_idx=file_idx,
         size_bytes=size_bytes,
         seeders=seeders,
-        provider=provider or "Torrentio",
+        provider=provider or default_provider,
         raw_description=raw_desc,
         magnet=magnet,
         trackers=list(DEFAULT_TRACKERS),
@@ -637,8 +641,9 @@ def fetch_torrentio_streams(
     episode: Optional[int] = None,
     base_url: str = TORRENTIO_BASE,
     timeout: float = 15.0,
+    default_provider: str = "Torrentio",
 ) -> List[TorrentCandidate]:
-    """Query Torrentio for torrent streams matching an IMDb ID."""
+    """Query a Stremio torrent indexer (Torrentio / TorrentsDB) for streams matching an IMDb ID."""
     if media_type == "series" and season is not None and episode is not None:
         stream_id = f"{imdb_id}:{season}:{episode}"
     else:
@@ -651,11 +656,98 @@ def fetch_torrentio_streams(
     candidates: List[TorrentCandidate] = []
     seen_hashes = set()
     for item in streams:
-        parsed = parse_torrentio_stream(item)
+        parsed = parse_torrentio_stream(item, default_provider=default_provider)
         if parsed and (parsed.info_hash, parsed.file_idx) not in seen_hashes:
             seen_hashes.add((parsed.info_hash, parsed.file_idx))
             candidates.append(parsed)
     return candidates
+
+
+def fetch_torrentsdb_streams(
+    imdb_id: str,
+    media_type: str = "movie",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    base_url: str = TORRENTSDB_BASE,
+    timeout: float = 12.0,
+) -> List[TorrentCandidate]:
+    """Query TorrentsDB (verified public Stremio indexer) as a resilient backup/companion to Torrentio."""
+    return fetch_torrentio_streams(
+        imdb_id=imdb_id,
+        media_type=media_type,
+        season=season,
+        episode=episode,
+        base_url=base_url,
+        timeout=timeout,
+        default_provider="TorrentsDB",
+    )
+
+
+def fetch_all_torrent_streams(
+    imdb_id: str,
+    media_type: str = "movie",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    timeout: float = 12.0,
+    include_torrentsdb: bool = True,
+    primary_fn: Any = None,
+    backup_fn: Any = None,
+) -> List[TorrentCandidate]:
+    """Query Torrentio + TorrentsDB in parallel, deduplicate by (info_hash, file_idx), keep best seeder metadata."""
+    errors: List[str] = []
+    run_primary = primary_fn or fetch_torrentio_streams
+    run_backup = backup_fn or fetch_torrentsdb_streams
+
+    def _run_primary() -> List[TorrentCandidate]:
+        try:
+            return run_primary(
+                imdb_id,
+                media_type=media_type,
+                season=season,
+                episode=episode,
+            )
+        except Exception as exc:
+            errors.append(f"Torrentio: {exc}")
+            return []
+
+    def _run_backup() -> List[TorrentCandidate]:
+        if not include_torrentsdb:
+            return []
+        try:
+            return run_backup(
+                imdb_id,
+                media_type=media_type,
+                season=season,
+                episode=episode,
+                timeout=min(timeout, 10.0),
+            )
+        except Exception as exc:
+            errors.append(f"TorrentsDB: {exc}")
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_pri = pool.submit(_run_primary)
+        f_bak = pool.submit(_run_backup)
+        raw_lists = [f_pri.result(), f_bak.result()]
+
+    merged: Dict[Tuple[str, Optional[int]], TorrentCandidate] = {}
+    for cand_list in raw_lists:
+        for cand in cand_list:
+            key = (cand.info_hash, cand.file_idx)
+            prev = merged.get(key)
+            if prev is None:
+                merged[key] = cand
+            else:
+                # Keep the record with higher seeders and richer metadata
+                if cand.seeders > prev.seeders:
+                    prev.seeders = cand.seeders
+                if cand.size_bytes > 0 and prev.size_bytes == 0:
+                    prev.size_bytes = cand.size_bytes
+
+    if not merged and len(errors) >= (2 if include_torrentsdb else 1):
+        raise RuntimeError("; ".join(errors))
+
+    return list(merged.values())
 
 
 def fetch_prowlarr_streams(

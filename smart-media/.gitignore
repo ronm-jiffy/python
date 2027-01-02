@@ -2,6 +2,8 @@
 data/
 logs/
 media/
+samples/
+torrserver_config/
 .venv/
 .env
 *.db

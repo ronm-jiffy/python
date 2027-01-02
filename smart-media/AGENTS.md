@@ -7,7 +7,7 @@
 - **Follow the document's engineering guidelines:** Always investigate root causes independently, perform a brief Revision before major architectural phases, and write automated regression tests for every fix/feature.
 
 ## NUC Deployment & Safety Rules
-- Always connect to the NUC by hostname **`misgav@batyah-server`** (never hardcode IP in SSH/SCP so DHCP IP changes are handled automatically).
+- Always connect to the NUC by hostname **`misgav@batyah-server`** (never hardcode IP in SSH/SCP so DHCP IP changes are handled automatically). **Exception:** If already running directly on `batyah-server` (`hostname` == `batyah-server`), run commands locally instead of `ssh misgav@batyah-server` (which hangs on loopback host-key check).
 - **Never interrupt active TV playback:** Always check `curl -s http://127.0.0.1:8088/api/status` on `misgav@batyah-server` before restarting Uvicorn. Only restart when status is `idle`, `stopped`, or `error` (otherwise ask the user first).
 - Strictly **zero video transcoding** (`-c:v copy` always) for Samsung QE65Q80T (`10.0.1.197`).
 - Keep the server lean and run the full test suite (`.venv/bin/python -m unittest discover -s tests -q`) on the NUC after every backend change.

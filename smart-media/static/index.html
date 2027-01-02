@@ -429,7 +429,7 @@
     /* Search */
     .type-tabs {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: repeat(3, 1fr);
       gap: 6px;
       background: var(--surface-2);
       padding: 4px;
@@ -908,7 +908,7 @@
       }
       .search-toolbar .type-tabs {
         margin-bottom: 0;
-        width: 240px;
+        width: 340px;
         flex-shrink: 0;
       }
       .search-toolbar .search-row {
@@ -1821,6 +1821,269 @@
       flex-wrap: wrap;
       gap: 6px;
     }
+    /* --- Family Memories View --- */
+    .mem-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .mem-title-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .mem-title {
+      font-size: 1.25rem;
+      font-weight: 900;
+      letter-spacing: -0.01em;
+    }
+    .mem-stats {
+      font-size: 0.8rem;
+      color: var(--muted);
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      padding: 3px 10px;
+      border-radius: 999px;
+    }
+    .mem-controls {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+    .mem-top-row {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .mem-top-row .input {
+      flex: 1;
+      min-width: 190px;
+    }
+    .mem-group-tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .mem-filters-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .mem-filters-row select.select {
+      width: auto;
+      min-width: 130px;
+      padding: 7px 10px;
+      font-size: 0.82rem;
+    }
+    .mem-group-section {
+      margin-top: 18px;
+    }
+    .mem-group-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 6px 2px 10px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 12px;
+    }
+    .mem-group-title {
+      font-size: 1.05rem;
+      font-weight: 800;
+      color: #f8fafc;
+    }
+    .mem-group-count {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-weight: 700;
+    }
+    .mem-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    body.tv-mode .mem-grid {
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 18px;
+    }
+    .memory-card {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+      position: relative;
+      outline: none;
+    }
+    .memory-card:hover,
+    .memory-card:focus,
+    .memory-card:focus-visible {
+      transform: translateY(-3px);
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.35), 0 10px 24px rgba(0, 0, 0, 0.45);
+    }
+    .mem-thumb-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+      overflow: hidden;
+    }
+    .mem-thumb-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .mem-play-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(2, 6, 23, 0.25);
+      opacity: 0;
+      transition: opacity 0.16s ease;
+      pointer-events: none;
+    }
+    .memory-card:hover .mem-play-overlay,
+    .memory-card:focus .mem-play-overlay {
+      opacity: 1;
+    }
+    .mem-play-circle {
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      background: rgba(56, 189, 248, 0.92);
+      color: #020617;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.25rem;
+      font-weight: 900;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+    }
+    .mem-badge-dur {
+      position: absolute;
+      bottom: 7px;
+      left: 7px;
+      background: rgba(2, 6, 23, 0.82);
+      color: #f8fafc;
+      font-size: 0.72rem;
+      font-weight: 800;
+      padding: 2px 7px;
+      border-radius: 6px;
+      direction: ltr;
+    }
+    .mem-badge-res {
+      position: absolute;
+      top: 7px;
+      left: 7px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #cbd5e1;
+      font-size: 0.68rem;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 6px;
+      direction: ltr;
+    }
+    .mem-edit-btn {
+      position: absolute;
+      top: 7px;
+      right: 7px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #e2e8f0;
+      border-radius: 8px;
+      padding: 3px 7px;
+      font-size: 0.74rem;
+      cursor: pointer;
+      z-index: 2;
+    }
+    .mem-edit-btn:hover {
+      background: var(--accent);
+      color: #020617;
+    }
+    .mem-card-body {
+      padding: 10px 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex: 1;
+    }
+    .mem-card-title {
+      font-weight: 800;
+      font-size: 0.9rem;
+      line-height: 1.3;
+      color: #f8fafc;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .mem-card-sub {
+      font-size: 0.75rem;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mem-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: auto;
+      padding-top: 2px;
+    }
+    .mem-pill {
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 7px;
+      background: rgba(148, 163, 184, 0.14);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+    }
+    .mem-pill.loc {
+      background: rgba(56, 189, 248, 0.14);
+      border-color: rgba(56, 189, 248, 0.35);
+      color: #7dd3fc;
+    }
+    .mem-pill.year-est {
+      background: rgba(251, 191, 36, 0.14);
+      border-color: rgba(251, 191, 36, 0.35);
+      color: #fde68a;
+    }
+    .mem-pill.raw {
+      background: rgba(244, 63, 94, 0.15);
+      border-color: rgba(244, 63, 94, 0.35);
+      color: #fda4af;
+    }
+    .mem-edit-form {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+    }
+    .mem-edit-form label {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 0.8rem;
+      color: var(--muted);
+      font-weight: 700;
+    }
     .seek-row {
       position: relative;
     }
@@ -1971,10 +2234,14 @@
             <label for="webhookUrlInput">Webhook להתראת סיום הורדה (אופציונלי):</label>
             <input id="webhookUrlInput" class="input" style="width:100%; direction:ltr;" type="text" placeholder="http://... (אופציונלי)" />
           </div>
-          <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
             <button class="btn btn-sm" style="flex:1;" onclick="saveAdvancedSettings()">💾 שמור הגדרות</button>
             <button class="btn btn-sm" style="flex:1;" onclick="runEarcDiagnose()">🩺 בדוק eARC</button>
             <button class="btn btn-sm btn-danger" style="flex:1;" onclick="runEarcSoftReset()">🔧 eARC Reset</button>
+          </div>
+          <div style="display:flex; gap:8px; margin-bottom:8px; flex-wrap:wrap;">
+            <button class="btn btn-sm btn-danger" style="flex:1;" onclick="restartAmbeoSoundbar()">🔊 אתחל Soundbar (AMBEO)</button>
+            <button id="ambeoCalibBtn" class="btn btn-sm" style="flex:1;" onclick="startAmbeoCalibration()">🎙️ כייל חדר (AMBEO)</button>
           </div>
           <div id="earcResultBox" class="hidden" style="background:#090d14; border:1px solid #1e293b; border-radius:10px; padding:8px; font-size:0.75rem; color:#cbd5e1;"></div>
         </div>
@@ -2005,6 +2272,7 @@
           </div>
         </div>
         <div class="active-actions" style="margin: 8px 0 10px; display:flex; gap:8px;">
+          <button id="resumeAfterErrorBtn" class="btn btn-resume btn-sm hidden" style="flex:1;" onclick="resumeAfterError()">▶ המשך מהנקודה</button>
           <button id="liveSubBtn" class="btn btn-sm hidden" style="flex:1;" onclick="toggleLiveSubPicker()">💬 כתוביות (עברית / אנגלית)</button>
           <button class="btn btn-danger btn-sm" style="flex:1;" onclick="stopPlayback()">⏹ עצור ונקה RAM</button>
         </div>
@@ -2059,6 +2327,9 @@
           <button id="playPauseBtn" class="remote-btn main" onclick="togglePlayPause()">⏸</button>
           <button class="remote-btn" onclick="seekDelta(10)">10+ ▶</button>
           <button class="remote-btn" onclick="seekDelta(30)">30+ ⏩</button>
+        </div>
+        <div style="margin-top:8px; display:flex; justify-content:center;">
+          <button id="remoteRestartBtn" class="btn btn-sm" style="width:100%;" onclick="restartPlaybackFromStart()">↺ צפייה מהתחלה (0:00:00)</button>
         </div>
       </div>
 
@@ -2119,6 +2390,7 @@
         <div class="type-tabs">
           <button id="tabMovie" class="tab-btn active" onclick="setMediaType('movie')">🎬 סרטים</button>
           <button id="tabSeries" class="tab-btn" onclick="setMediaType('series')">📺 סדרות</button>
+          <button id="tabMemories" class="tab-btn" onclick="openMemoriesView()">🎞️ זיכרונות</button>
         </div>
         <form class="search-row" onsubmit="event.preventDefault(); doSearch();">
           <input id="searchInput" class="input" type="search" placeholder="חפש סרט או סדרה (למשל Interstellar)..." autocomplete="off" />
@@ -2130,15 +2402,39 @@
 
       <!-- Home Discovery Shelves -->
       <div id="homeShelves">
-        <div id="cwSection" class="hidden">
+        <div id="cwSeriesSection" class="hidden">
           <div class="shelf-header">
-            <span class="shelf-title">▶ המשך צפייה</span>
-            <span id="cwCount" class="shelf-sub"></span>
+            <span class="shelf-title">📺 המשך צפייה — סדרות</span>
+            <span id="cwSeriesCount" class="shelf-sub"></span>
           </div>
           <div class="shelf-wrap">
-            <button class="shelf-arrow right" tabindex="-1" onclick="scrollShelf('cwRow', 1)">›</button>
-            <div id="cwRow" class="shelf-row"></div>
-            <button class="shelf-arrow left" tabindex="-1" onclick="scrollShelf('cwRow', -1)">‹</button>
+            <button class="shelf-arrow right" tabindex="-1" onclick="scrollShelf('cwSeriesRow', 1)">›</button>
+            <div id="cwSeriesRow" class="shelf-row"></div>
+            <button class="shelf-arrow left" tabindex="-1" onclick="scrollShelf('cwSeriesRow', -1)">‹</button>
+          </div>
+        </div>
+
+        <div id="cwMoviesSection" class="hidden">
+          <div class="shelf-header">
+            <span class="shelf-title">🎬 המשך צפייה — סרטים</span>
+            <span id="cwMoviesCount" class="shelf-sub"></span>
+          </div>
+          <div class="shelf-wrap">
+            <button class="shelf-arrow right" tabindex="-1" onclick="scrollShelf('cwMoviesRow', 1)">›</button>
+            <div id="cwMoviesRow" class="shelf-row"></div>
+            <button class="shelf-arrow left" tabindex="-1" onclick="scrollShelf('cwMoviesRow', -1)">‹</button>
+          </div>
+        </div>
+
+        <div id="cwMemoriesSection" class="hidden">
+          <div class="shelf-header">
+            <span class="shelf-title">🎞️ המשך צפייה — זיכרונות</span>
+            <span id="cwMemoriesCount" class="shelf-sub"></span>
+          </div>
+          <div class="shelf-wrap">
+            <button class="shelf-arrow right" tabindex="-1" onclick="scrollShelf('cwMemoriesRow', 1)">›</button>
+            <div id="cwMemoriesRow" class="shelf-row"></div>
+            <button class="shelf-arrow left" tabindex="-1" onclick="scrollShelf('cwMemoriesRow', -1)">‹</button>
           </div>
         </div>
 
@@ -2166,6 +2462,45 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Family Memories View -->
+    <div id="memoriesView" class="card hidden">
+      <div class="mem-header">
+        <div class="mem-title-wrap">
+          <button class="btn btn-sm" onclick="closeMemoriesView()">→ חזרה</button>
+          <span class="mem-title">🎞️ זיכרונות משפחתיים</span>
+          <span id="memStatsBadge" class="mem-stats">טוען אינדקס...</span>
+        </div>
+        <button id="memReindexBtn" class="btn btn-sm" onclick="reindexMemories()">🔄 סרוק אינדקס מחדש</button>
+      </div>
+
+      <div class="mem-controls">
+        <div class="mem-top-row">
+          <input id="memSearchInput" class="input" type="search" placeholder="חפש לפי שנה, מיקום, שם, אירוע או תגית (למשל אילת, חתונה, 2016)..." autocomplete="off" oninput="renderMemoriesGroups()" />
+          <div class="mem-group-tabs">
+            <button id="memGrpYear" class="chip active" onclick="setMemoriesGroupBy('year')">📅 לפי שנה</button>
+            <button id="memGrpLocation" class="chip" onclick="setMemoriesGroupBy('location')">📍 לפי מיקום</button>
+            <button id="memGrpCollection" class="chip" onclick="setMemoriesGroupBy('collection')">📁 לפי אלבום</button>
+            <button id="memGrpCategory" class="chip" onclick="setMemoriesGroupBy('category')">🏷️ לפי קטגוריה</button>
+          </div>
+        </div>
+        <div class="mem-filters-row">
+          <select id="memFilterYear" class="select" onchange="renderMemoriesGroups()">
+            <option value="">📅 כל השנים</option>
+          </select>
+          <select id="memFilterLocation" class="select" onchange="renderMemoriesGroups()">
+            <option value="">📍 כל המיקומים</option>
+          </select>
+          <select id="memFilterCategory" class="select" onchange="renderMemoriesGroups()">
+            <option value="">🏷️ כל הקטגוריות</option>
+          </select>
+          <button id="memToggleRaw" class="chip" onclick="toggleMemoriesRaw()">🎞️ הצג גולמיים / לפני עיבוד</button>
+        </div>
+      </div>
+
+      <div id="memoriesStatus" style="font-size:0.84rem; color:var(--muted); margin-bottom:8px;"></div>
+      <div id="memoriesGroups"></div>
     </div>
 
     <!-- Detail & Streams Picker Card -->
@@ -2208,8 +2543,8 @@
                 <button id="downloadToServerBtn" class="btn btn-sm hidden" style="margin-right:8px;" onclick="startServerDownload()">
                   ⬇ הורד לשרת
                 </button>
-                <button id="restartPlayBtn" class="btn btn-sm hidden" style="color:var(--muted);" onclick="playFromRank(0, false)">
-                  ↺ נגן מההתחלה
+                <button id="restartPlayBtn" class="btn btn-sm hidden" style="color:var(--text); border-color:rgba(148,163,184,0.45);" onclick="playFromRank(0, false)">
+                  ↺ צפייה מהתחלה
                 </button>
                 <span id="seriesPicker" class="hidden" style="display:inline-flex; flex-wrap:wrap; align-items:center;">
                   <button id="seasonPickBtn" class="btn btn-sm picker-trigger" style="margin-left:12px;" onclick="openSeasonPicker()">עונה 1 ▾</button>
@@ -2285,6 +2620,45 @@
     </div>
   </div>
 
+  <div id="memoryEditModal" class="picker-backdrop hidden" onclick="if(event.target===this) closeMemoryEditModal()">
+    <div class="picker-dialog" style="max-width:460px;">
+      <div class="picker-header">
+        <span>✏️ עריכת פרטי זיכרון</span>
+        <button class="btn btn-sm" tabindex="-1" onclick="closeMemoryEditModal()">✕ סגור</button>
+      </div>
+      <form class="mem-edit-form" onsubmit="event.preventDefault(); saveMemoryEdit();">
+        <input type="hidden" id="memEditId" />
+        <div id="memEditPath" style="font-size:0.74rem; color:var(--muted); direction:ltr; text-align:left; word-break:break-all;"></div>
+        <label>כותרת
+          <input id="memEditTitle" class="input" type="text" required />
+        </label>
+        <div style="display:flex; gap:10px;">
+          <label style="flex:1;">שנה
+            <input id="memEditYear" class="input" type="number" min="1950" max="2035" />
+          </label>
+          <label style="flex:2;">מיקום
+            <input id="memEditLocation" class="input" type="text" placeholder="למשל: אילת, ישראל" />
+          </label>
+        </div>
+        <div style="display:flex; gap:10px;">
+          <label style="flex:1;">קטגוריה
+            <input id="memEditCategory" class="input" type="text" placeholder="חתונות / משפחה / טיולים..." />
+          </label>
+          <label style="flex:1;">אלבום
+            <input id="memEditCollection" class="input" type="text" />
+          </label>
+        </div>
+        <label>תגיות (מופרדות בפסיק)
+          <input id="memEditTags" class="input" type="text" placeholder="אילת, צלילה, משפחה" />
+        </label>
+        <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:6px;">
+          <button type="button" class="btn btn-sm" onclick="closeMemoryEditModal()">ביטול</button>
+          <button type="submit" class="btn btn-sm btn-primary">💾 שמור לאינדקס</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script>
@@ -2325,10 +2699,20 @@
     }
 
     function applyBackNavigation() {
+      const memEditModal = document.getElementById('memoryEditModal');
+      if (memEditModal && !memEditModal.classList.contains('hidden')) {
+        closeMemoryEditModal();
+        return;
+      }
       const settingsCard = document.getElementById('settingsCard');
       if (!settingsCard.classList.contains('hidden')) {
         settingsCard.classList.add('hidden');
         if (navStack[navStack.length - 1] === 'settings') navStack.pop();
+        return;
+      }
+      const memoriesView = document.getElementById('memoriesView');
+      if (memoriesView && !memoriesView.classList.contains('hidden')) {
+        closeMemoriesView(true);
         return;
       }
       const detailView = document.getElementById('detailView');
@@ -2402,6 +2786,7 @@
       const sel = [
         '.shelf-card',
         '.movie-card',
+        '.memory-card',
         '.stream-card[tabindex="0"]',
         'button:not([disabled]):not(.shelf-dismiss):not([tabindex="-1"])',
         'a[href]',
@@ -2443,7 +2828,7 @@
         focusElementSmooth(lastHomeFocusedEl);
         return;
       }
-      const firstCard = document.querySelector('#cwRow .shelf-card, #recRow .shelf-card, #trendRow .shelf-card, #resultsGrid .movie-card');
+      const firstCard = document.querySelector('#cwSeriesRow .shelf-card, #cwMoviesRow .shelf-card, #cwMemoriesRow .shelf-card, #recRow .shelf-card, #trendRow .shelf-card, #resultsGrid .movie-card');
       if (isElementVisible(firstCard)) {
         focusElementSmooth(firstCard);
       }
@@ -2931,6 +3316,77 @@
       }
     }
 
+    async function restartAmbeoSoundbar() {
+      if (!confirm('לאתחל את ה-Sennheiser AMBEO Soundbar Plus כעת? (ייקח ~20-30 שניות, הטלוויזיה נשארת דלוקה)')) return;
+      const box = document.getElementById('earcResultBox');
+      box.classList.remove('hidden');
+      box.textContent = '🔊 שולח פקודת אתחול ל-AMBEO Soundbar...';
+      try {
+        const res = await fetch('/api/earc/ambeo-restart', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dry_run: false })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'AMBEO restart failed');
+        box.innerHTML = `<div style="font-weight:800; color:#4ade80;">✅ פקודת אתחול נשלחה ל-AMBEO (${escapeHtml(data.ip || '')})</div><div>ה-Soundbar מתאתחל כעת (כ-20–30 שניות).</div>`;
+        showToast('🔊 ה-AMBEO Soundbar מתאתחל כעת!');
+      } catch (e) {
+        box.textContent = '❌ שגיאה באתחול ה-AMBEO: ' + e.message;
+        showToast('❌ שגיאה באתחול ה-AMBEO');
+      }
+    }
+
+    let ambeoCalibPollTimer = null;
+    async function startAmbeoCalibration() {
+      if (!confirm('להפעיל כיול חדר אוטומטי ב-AMBEO Soundbar?\n\nהסאונדבר ישמיע צלילי בדיקה במשך כ-3 דקות — מומלץ שיהיה שקט בחדר.')) return;
+      const box = document.getElementById('earcResultBox');
+      box.classList.remove('hidden');
+      box.textContent = '🎙️ מתחיל כיול חדר ב-AMBEO Soundbar...';
+      try {
+        const res = await fetch('/api/earc/ambeo-calibration', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'start', dry_run: false })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Calibration start failed');
+        showToast('🎙️ כיול החדר ב-AMBEO התחיל!');
+        if (ambeoCalibPollTimer) clearInterval(ambeoCalibPollTimer);
+        const poll = async () => {
+          try {
+            const sr = await fetch('/api/earc/ambeo-calibration');
+            const st = await sr.json();
+            const pct = st.progress || 0;
+            const status = st.status || '';
+            box.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px;"><span>🎙️ כיול AMBEO: <b>${escapeHtml(status)}</b> (${pct}%)</span><button class="btn btn-sm btn-danger" onclick="stopAmbeoCalibration()">⏹ עצור כיול</button></div>`;
+            if (status === 'calibrated' || status === 'idle' || pct >= 100) {
+              clearInterval(ambeoCalibPollTimer);
+              ambeoCalibPollTimer = null;
+              box.innerHTML = `<div style="font-weight:800; color:#4ade80;">✅ הכיול הסתיים (${escapeHtml(status)})</div>`;
+            }
+          } catch (e) {}
+        };
+        poll();
+        ambeoCalibPollTimer = setInterval(poll, 3000);
+      } catch (e) {
+        box.textContent = '❌ שגיאה בהפעלת הכיול: ' + e.message;
+      }
+    }
+
+    async function stopAmbeoCalibration() {
+      if (ambeoCalibPollTimer) { clearInterval(ambeoCalibPollTimer); ambeoCalibPollTimer = null; }
+      try {
+        await fetch('/api/earc/ambeo-calibration', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'stop', dry_run: false })
+        });
+        document.getElementById('earcResultBox').textContent = '⏹ כיול ה-AMBEO הופסק.';
+        showToast('⏹ כיול ה-AMBEO הופסק');
+      } catch (e) {}
+    }
+
     async function syncStremio() {
       const email = document.getElementById('stremioEmail').value.trim();
       const password = document.getElementById('stremioPass').value;
@@ -3021,78 +3477,108 @@
       } catch (e) {}
     }
 
+    function renderContinueShelf(sectionId, rowId, countId, items) {
+      const sec = document.getElementById(sectionId);
+      const row = document.getElementById(rowId);
+      const countEl = document.getElementById(countId);
+      if (!sec || !row) return;
+      row.innerHTML = '';
+      if (!items || !items.length) {
+        sec.classList.add('hidden');
+        return;
+      }
+      sec.classList.remove('hidden');
+      const availCount = items.filter(x => x.available !== false).length;
+      if (countEl) {
+        countEl.textContent =
+          availCount < items.length ? `${availCount} זמינים • ${items.length - availCount} מעודכנים` : `${items.length} פעילים`;
+      }
+      items.forEach(item => {
+        const isUnavailable = item.available === false;
+        const isMemory = item.media_type === 'memory';
+        const div = document.createElement('div');
+        div.className = 'shelf-card' + (isUnavailable ? ' unavailable' : '');
+        div.tabIndex = 0;
+        div.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); div.click(); } };
+        if (isMemory) {
+          const memId = item.memory_id || (String(item.imdb_id || '').replace(/^mem_/, ''));
+          div.onclick = () => playMemory(memId, item.position_sec || 0);
+        } else {
+          div.onclick = () => openTitle({
+            imdb_id: item.imdb_id,
+            name: item.title,
+            year: item.year,
+            media_type: item.media_type,
+            poster: item.poster,
+            season: item.season,
+            episode: item.episode
+          });
+        }
+        let epBadge = '';
+        if (item.media_type === 'series' && item.season) {
+          const code = `S${String(item.season).padStart(2,'0')}E${String(item.episode).padStart(2,'0')}`;
+          if (item.caught_up) {
+            epBadge = `<span class="shelf-badge" style="color:#94a3b8;">✓ ${code}</span>`;
+          } else if (item.upcoming) {
+            epBadge = `<span class="shelf-badge" style="color:#fbbf24;">⏳ ${code}</span>`;
+          } else {
+            epBadge = `<span class="shelf-badge">${item.is_next_episode ? 'הבא ' : ''}${code}</span>`;
+          }
+        } else if (isMemory && item.year) {
+          epBadge = `<span class="shelf-badge">📅 ${escapeHtml(String(item.year))}</span>`;
+        }
+        let subTxt = '';
+        if (item.caught_up) {
+          subTxt = 'אין פרקים חדשים';
+        } else if (item.upcoming) {
+          subTxt = 'פרק טרם יצא';
+        } else if (item.is_next_episode) {
+          subTxt = item.is_rewatch ? '🔁 צפייה חוזרת • פרק הבא' : 'פרק הבא מוכן';
+        } else {
+          const prefix = item.is_rewatch ? '🔁 ' : '';
+          subTxt = `${prefix}${formatClock(item.position_sec)} / ${formatClock(item.duration_sec)}`;
+        }
+        const dateHtml = item.release_date
+          ? `<div class="shelf-date">${item.upcoming ? '⏳ ' : '📅 '}${escapeHtml(item.release_date)}</div>`
+          : (isMemory && item.location ? `<div class="shelf-date">📍 ${escapeHtml(item.location)}</div>` : '');
+        const memRestartBtn = (isMemory && (item.position_sec || 0) >= 15)
+          ? `<button class="shelf-dismiss mem-restart-btn" style="left:auto; right:6px;" title="צפייה מהתחלה">↺</button>`
+          : '';
+        div.innerHTML = `
+          ${epBadge}
+          ${memRestartBtn}
+          <button class="shelf-dismiss shelf-dismiss-btn" title="הסר מהמשך צפייה">✕</button>
+          <img src="${item.poster || ''}" alt="" onerror="this.style.visibility='hidden'" />
+          <div class="cw-bar-bg"><div class="cw-bar-fill" style="width:${isUnavailable ? 100 : (item.progress_pct || 0)}%"></div></div>
+          <div class="shelf-info">
+            <div class="shelf-name">${escapeHtml(item.title)}</div>
+            <div class="shelf-meta">${escapeHtml(subTxt)}</div>
+            ${dateHtml}
+          </div>
+        `;
+        div.querySelector('.shelf-dismiss-btn').onclick = e => dismissContinueItem(e, item);
+        const mRest = div.querySelector('.mem-restart-btn');
+        if (mRest) {
+          const memId = item.memory_id || (String(item.imdb_id || '').replace(/^mem_/, ''));
+          mRest.onclick = e => { e.stopPropagation(); playMemory(memId, 0, true); };
+        }
+        row.appendChild(div);
+      });
+    }
+
     async function loadHome() {
       try {
         const res = await fetch('/api/home');
         const data = await res.json();
 
-        // 1. Continue Watching
-        const cw = data.continue_watching || [];
-        const cwSec = document.getElementById('cwSection');
-        const cwRow = document.getElementById('cwRow');
-        cwRow.innerHTML = '';
-        if (cw.length) {
-          cwSec.classList.remove('hidden');
-          const availCount = cw.filter(x => x.available !== false).length;
-          document.getElementById('cwCount').textContent =
-            availCount < cw.length ? `${availCount} זמינים • ${cw.length - availCount} מעודכנים` : `${cw.length} פעילים`;
-          cw.forEach(item => {
-            const isUnavailable = item.available === false;
-            const div = document.createElement('div');
-            div.className = 'shelf-card' + (isUnavailable ? ' unavailable' : '');
-            div.tabIndex = 0;
-            div.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); div.click(); } };
-            div.onclick = () => openTitle({
-              imdb_id: item.imdb_id,
-              name: item.title,
-              year: item.year,
-              media_type: item.media_type,
-              poster: item.poster,
-              season: item.season,
-              episode: item.episode
-            });
-            let epBadge = '';
-            if (item.media_type === 'series' && item.season) {
-              const code = `S${String(item.season).padStart(2,'0')}E${String(item.episode).padStart(2,'0')}`;
-              if (item.caught_up) {
-                epBadge = `<span class="shelf-badge" style="color:#94a3b8;">✓ ${code}</span>`;
-              } else if (item.upcoming) {
-                epBadge = `<span class="shelf-badge" style="color:#fbbf24;">⏳ ${code}</span>`;
-              } else {
-                epBadge = `<span class="shelf-badge">${item.is_next_episode ? 'הבא ' : ''}${code}</span>`;
-              }
-            }
-            let subTxt = '';
-            if (item.caught_up) {
-              subTxt = 'אין פרקים חדשים';
-            } else if (item.upcoming) {
-              subTxt = 'פרק טרם יצא';
-            } else if (item.is_next_episode) {
-              subTxt = item.is_rewatch ? '🔁 צפייה חוזרת • פרק הבא' : 'פרק הבא מוכן';
-            } else {
-              const prefix = item.is_rewatch ? '🔁 ' : '';
-              subTxt = `${prefix}${formatClock(item.position_sec)} / ${formatClock(item.duration_sec)}`;
-            }
-            const dateHtml = item.release_date
-              ? `<div class="shelf-date">${item.upcoming ? '⏳ ' : '📅 '}${escapeHtml(item.release_date)}</div>`
-              : '';
-            div.innerHTML = `
-              ${epBadge}
-              <button class="shelf-dismiss" title="הסר מהמשך צפייה">✕</button>
-              <img src="${item.poster || ''}" alt="" onerror="this.style.visibility='hidden'" />
-              <div class="cw-bar-bg"><div class="cw-bar-fill" style="width:${isUnavailable ? 100 : (item.progress_pct || 0)}%"></div></div>
-              <div class="shelf-info">
-                <div class="shelf-name">${escapeHtml(item.title)}</div>
-                <div class="shelf-meta">${escapeHtml(subTxt)}</div>
-                ${dateHtml}
-              </div>
-            `;
-            div.querySelector('.shelf-dismiss').onclick = e => dismissContinueItem(e, item);
-            cwRow.appendChild(div);
-          });
-        } else {
-          cwSec.classList.add('hidden');
-        }
+        // 1. Continue Watching — separated in exact order: Series, Movies, Memories
+        const cwAll = data.continue_watching || [];
+        const cwSeries = data.continue_watching_series || cwAll.filter(x => x.media_type === 'series');
+        const cwMovies = data.continue_watching_movies || cwAll.filter(x => x.media_type === 'movie');
+        const cwMemories = data.continue_watching_memories || cwAll.filter(x => x.media_type === 'memory');
+        renderContinueShelf('cwSeriesSection', 'cwSeriesRow', 'cwSeriesCount', cwSeries);
+        renderContinueShelf('cwMoviesSection', 'cwMoviesRow', 'cwMoviesCount', cwMovies);
+        renderContinueShelf('cwMemoriesSection', 'cwMemoriesRow', 'cwMemoriesCount', cwMemories);
 
         // 2. Recommendations
         const recs = data.recommendations || [];
@@ -3165,10 +3651,318 @@
 
     function setMediaType(t) {
       mediaType = t;
+      const memView = document.getElementById('memoriesView');
+      if (memView && !memView.classList.contains('hidden')) {
+        memView.classList.add('hidden');
+        document.getElementById('searchView').classList.remove('hidden');
+        if (navStack[navStack.length - 1] === 'memories') navStack.pop();
+      }
       document.getElementById('tabMovie').classList.toggle('active', t === 'movie');
       document.getElementById('tabSeries').classList.toggle('active', t === 'series');
+      const tabMem = document.getElementById('tabMemories');
+      if (tabMem) tabMem.classList.remove('active');
       if (document.getElementById('searchInput').value.trim().length >= 3) {
         doSearch(true);
+      }
+    }
+
+    // =================================================================
+    // Family Memories View & Index Management
+    // =================================================================
+    let memoriesData = null;
+    let memoriesGroupBy = 'year'; // 'year' | 'location' | 'collection' | 'category'
+    let memoriesIncludeRaw = false;
+
+    function formatMemDuration(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      if (!s) return '';
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+      return `${m}:${String(r).padStart(2, '0')}`;
+    }
+
+    async function openMemoriesView() {
+      document.getElementById('searchView').classList.add('hidden');
+      document.getElementById('detailView').classList.add('hidden');
+      document.getElementById('memoriesView').classList.remove('hidden');
+      document.getElementById('tabMovie').classList.remove('active');
+      document.getElementById('tabSeries').classList.remove('active');
+      document.getElementById('tabMemories').classList.add('active');
+      pushScreen('memories');
+      await loadMemories();
+    }
+
+    function closeMemoriesView(fromBack = false) {
+      document.getElementById('memoriesView').classList.add('hidden');
+      document.getElementById('searchView').classList.remove('hidden');
+      document.getElementById('tabMovie').classList.toggle('active', mediaType === 'movie');
+      document.getElementById('tabSeries').classList.toggle('active', mediaType === 'series');
+      document.getElementById('tabMemories').classList.remove('active');
+      if (navStack[navStack.length - 1] === 'memories') navStack.pop();
+      if (!fromBack) {
+        try { focusDefaultForCurrentView(); } catch (e) {}
+      }
+    }
+
+    function setMemoriesGroupBy(mode) {
+      memoriesGroupBy = mode;
+      document.getElementById('memGrpYear').classList.toggle('active', mode === 'year');
+      document.getElementById('memGrpLocation').classList.toggle('active', mode === 'location');
+      document.getElementById('memGrpCollection').classList.toggle('active', mode === 'collection');
+      document.getElementById('memGrpCategory').classList.toggle('active', mode === 'category');
+      renderMemoriesGroups();
+    }
+
+    async function toggleMemoriesRaw() {
+      memoriesIncludeRaw = !memoriesIncludeRaw;
+      document.getElementById('memToggleRaw').classList.toggle('active', memoriesIncludeRaw);
+      await loadMemories();
+    }
+
+    async function loadMemories() {
+      const statusEl = document.getElementById('memoriesStatus');
+      const statsEl = document.getElementById('memStatsBadge');
+      statusEl.textContent = 'טוען אינדקס זיכרונות...';
+      try {
+        const res = await fetch(`/api/memories?include_raw=${memoriesIncludeRaw ? 'true' : 'false'}`);
+        if (!res.ok) throw new Error(await res.text());
+        memoriesData = await res.json();
+        populateMemoriesFilterDropdowns(memoriesData.facets || {});
+        const totalHrs = ((memoriesData.total_duration_sec || 0) / 3600).toFixed(1);
+        statsEl.textContent = `${memoriesData.count || 0} סרטונים • ${totalHrs} שעות`;
+        const rawBtn = document.getElementById('memToggleRaw');
+        if (rawBtn && memoriesData.raw_count > 0) {
+          rawBtn.textContent = `🎞️ הצג גולמיים / לפני עיבוד (${memoriesData.raw_count})`;
+        }
+        statusEl.textContent = '';
+        if ((memoriesData.total_indexed || 0) === 0 && memoriesData.memories_dir_available) {
+          statusEl.textContent = 'האינדקס עדיין ריק — לחץ על "🔄 סרוק אינדקס מחדש" כדי לסרוק את תיקיית Memories.';
+        } else if (!memoriesData.memories_dir_available) {
+          statusEl.textContent = `⚠️ תיקיית הזיכרונות לא זמינה כרגע (${memoriesData.memories_dir || ''})`;
+        }
+        renderMemoriesGroups();
+      } catch (e) {
+        statusEl.textContent = 'שגיאה בטעינת הזיכרונות: ' + e.message;
+      }
+    }
+
+    function populateMemoriesFilterDropdowns(facets) {
+      const yearSel = document.getElementById('memFilterYear');
+      const locSel = document.getElementById('memFilterLocation');
+      const catSel = document.getElementById('memFilterCategory');
+      const curY = yearSel.value, curL = locSel.value, curC = catSel.value;
+
+      yearSel.innerHTML = '<option value="">📅 כל השנים</option>' +
+        (facets.years || []).map(y => `<option value="${y}">${y}</option>`).join('');
+      locSel.innerHTML = '<option value="">📍 כל המיקומים</option>' +
+        (facets.locations || []).map(l => `<option value="${escapeHtml(l)}">${escapeHtml(l)}</option>`).join('');
+      catSel.innerHTML = '<option value="">🏷️ כל הקטגוריות</option>' +
+        (facets.categories || []).map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
+
+      yearSel.value = curY;
+      locSel.value = curL;
+      catSel.value = curC;
+    }
+
+    function renderMemoriesGroups() {
+      const container = document.getElementById('memoriesGroups');
+      if (!memoriesData || !Array.isArray(memoriesData.items)) {
+        container.innerHTML = '';
+        return;
+      }
+      const q = (document.getElementById('memSearchInput').value || '').trim().toLowerCase();
+      const fYear = document.getElementById('memFilterYear').value;
+      const fLoc = document.getElementById('memFilterLocation').value;
+      const fCat = document.getElementById('memFilterCategory').value;
+
+      const filtered = memoriesData.items.filter(it => {
+        if (fYear && String(it.year || '') !== fYear) return false;
+        if (fLoc && String(it.location || '') !== fLoc) return false;
+        if (fCat && String(it.category || '') !== fCat) return false;
+        if (q) {
+          const hay = [
+            it.title, it.collection, it.location, it.category,
+            String(it.year || ''), it.filename, (it.tags || []).join(' ')
+          ].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        container.innerHTML = '<div style="text-align:center; padding:28px; color:var(--muted);">לא נמצאו סרטונים התואמים לסינון.</div>';
+        return;
+      }
+
+      const groups = new Map();
+      for (const it of filtered) {
+        let key = '';
+        if (memoriesGroupBy === 'year') {
+          key = it.year ? `📅 ${it.year}` : '📅 ללא שנה';
+        } else if (memoriesGroupBy === 'location') {
+          key = it.location ? `📍 ${it.location}` : '📍 מיקום לא ידוע';
+        } else if (memoriesGroupBy === 'collection') {
+          key = `📁 ${it.collection || 'סרטונים בודדים'}`;
+        } else {
+          key = `🏷️ ${it.category || 'משפחה'}`;
+        }
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(it);
+      }
+
+      // Sort group headers nicely
+      const entries = Array.from(groups.entries());
+      if (memoriesGroupBy === 'year') {
+        entries.sort((a, b) => {
+          const ya = parseInt(a[0].replace(/\D/g, ''), 10) || 0;
+          const yb = parseInt(b[0].replace(/\D/g, ''), 10) || 0;
+          return yb - ya;
+        });
+      } else if (memoriesGroupBy === 'location') {
+        entries.sort((a, b) => {
+          if (a[0].includes('לא ידוע')) return 1;
+          if (b[0].includes('לא ידוע')) return -1;
+          return b[1].length - a[1].length;
+        });
+      } else {
+        entries.sort((a, b) => b[1].length - a[1].length);
+      }
+
+      container.innerHTML = entries.map(([grpTitle, items]) => {
+        const cardsHtml = items.map(it => {
+          const dur = formatMemDuration(it.duration_sec);
+          const res = it.height ? `${it.height}p` : '';
+          const yearEst = it.year_confidence === 'low' ? '~' : '';
+          const yearClass = it.year_confidence === 'low' ? 'mem-pill year-est' : 'mem-pill';
+          const yearTitle = it.year_note ? ` title="${escapeHtml(it.year_note)}"` : '';
+          const locPill = it.location ? `<span class="mem-pill loc">📍 ${escapeHtml(it.location)}</span>` : '';
+          const rawPill = it.is_raw ? `<span class="mem-pill raw">גולמי</span>` : '';
+          return `
+            <div class="memory-card" tabindex="0"
+                 onclick="playMemory('${it.id}')"
+                 onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault(); playMemory('${it.id}');}">
+              <div class="mem-thumb-wrap">
+                <img class="mem-thumb-img" loading="lazy" src="${it.thumb_url}" alt="" onerror="this.style.display='none'" />
+                <div class="mem-play-overlay"><div class="mem-play-circle">▶</div></div>
+                ${res ? `<span class="mem-badge-res">${res}</span>` : ''}
+                ${dur ? `<span class="mem-badge-dur">${dur}</span>` : ''}
+                <button class="mem-edit-btn" tabindex="-1" title="ערוך שנה / מיקום / כותרת"
+                        onclick="event.stopPropagation(); openMemoryEditModal('${it.id}')">✏️</button>
+              </div>
+              <div class="mem-card-body">
+                <div class="mem-card-title">${escapeHtml(it.title || it.filename)}</div>
+                <div class="mem-card-sub">${escapeHtml(it.collection || '')}${it.size_mb ? ` • ${it.size_mb} MB` : ''}</div>
+                <div class="mem-pills">
+                  ${it.year ? `<span class="${yearClass}"${yearTitle}>📅 ${yearEst}${it.year}</span>` : ''}
+                  ${locPill}
+                  ${rawPill}
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+        return `
+          <div class="mem-group-section">
+            <div class="mem-group-header">
+              <span class="mem-group-title">${escapeHtml(grpTitle)}</span>
+              <span class="mem-group-count">${items.length} סרטונים</span>
+            </div>
+            <div class="mem-grid">${cardsHtml}</div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function playMemory(memoryId, resumeFromSec = null, fromStart = false) {
+      const hasResume = !fromStart && resumeFromSec !== null && Number(resumeFromSec) >= 15;
+      showToast(fromStart ? '↺ מפעיל זיכרון מהתחלה...' : (hasResume ? '🎞️ ממשיך ניגון זיכרון בטלוויזיה...' : '🎞️ מפעיל זיכרון בטלוויזיה...'));
+      try {
+        const qs = fromStart
+          ? '?from_start=true'
+          : (hasResume ? `?resume_from_sec=${encodeURIComponent(Math.round(Number(resumeFromSec)))}` : '');
+        const res = await fetch(`/api/memories/${encodeURIComponent(memoryId)}/play${qs}`, { method: 'POST' });
+        if (!res.ok) throw new Error(await res.text());
+        const st = await res.json();
+        renderState(st);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } catch (e) {
+        showToast('שגיאה בניגון הזיכרון: ' + e.message);
+      }
+    }
+
+    async function reindexMemories() {
+      const btn = document.getElementById('memReindexBtn');
+      const statusEl = document.getElementById('memoriesStatus');
+      btn.disabled = true;
+      btn.textContent = '⏳ סורק...';
+      statusEl.textContent = 'סורק את תיקיית Memories ויוצר אינדקס ותמונות ממוזערות...';
+      try {
+        const res = await fetch('/api/memories/reindex', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ force: false, generate_thumbs: true }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const s = data.summary || {};
+        showToast(`✅ האינדקס עודכן: ${s.total_count || 0} סרטונים (${s.thumbs_generated || 0} תמונות חדשות)`);
+        await loadMemories();
+      } catch (e) {
+        statusEl.textContent = 'שגיאה בסריקה: ' + e.message;
+        showToast('שגיאה בסריקת הזיכרונות');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '🔄 סרוק אינדקס מחדש';
+      }
+    }
+
+    function openMemoryEditModal(memoryId) {
+      if (!memoriesData || !memoriesData.items) return;
+      const item = memoriesData.items.find(x => x.id === memoryId);
+      if (!item) return;
+      document.getElementById('memEditId').value = item.id;
+      document.getElementById('memEditPath').textContent = item.rel_path || item.filename || '';
+      document.getElementById('memEditTitle').value = item.title || '';
+      document.getElementById('memEditYear').value = item.year || '';
+      document.getElementById('memEditLocation').value = item.location || '';
+      document.getElementById('memEditCategory').value = item.category || '';
+      document.getElementById('memEditCollection').value = item.collection || '';
+      document.getElementById('memEditTags').value = (item.tags || []).join(', ');
+      document.getElementById('memoryEditModal').classList.remove('hidden');
+    }
+
+    function closeMemoryEditModal() {
+      document.getElementById('memoryEditModal').classList.add('hidden');
+    }
+
+    async function saveMemoryEdit() {
+      const id = document.getElementById('memEditId').value;
+      const yearVal = parseInt(document.getElementById('memEditYear').value, 10);
+      const tagsRaw = document.getElementById('memEditTags').value || '';
+      const payload = {
+        title: document.getElementById('memEditTitle').value.trim(),
+        location: document.getElementById('memEditLocation').value.trim(),
+        category: document.getElementById('memEditCategory').value.trim(),
+        collection: document.getElementById('memEditCollection').value.trim(),
+        tags: tagsRaw.split(',').map(s => s.trim()).filter(Boolean),
+      };
+      if (!isNaN(yearVal) && yearVal >= 1950 && yearVal <= 2035) {
+        payload.year = yearVal;
+      }
+      try {
+        const res = await fetch(`/api/memories/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        closeMemoryEditModal();
+        showToast('💾 הפרטים נשמרו באינדקס!');
+        await loadMemories();
+      } catch (e) {
+        showToast('שגיאה בשמירה: ' + e.message);
       }
     }
 
@@ -3597,8 +4391,18 @@
           return;
         }
         if (!currentStreams.length && currentLocalMedia && currentLocalMedia.exists) {
+          const restartBtn = document.getElementById('restartPlayBtn');
+          const hasLocalResume = !!(currentSavedProgress && !currentSavedProgress.completed && currentSavedProgress.position_sec >= 15);
           autoBtn.classList.remove('hidden');
-          autoBtn.textContent = '💾 ▶ נגן ישירות מהכונן המקומי';
+          autoBtn.classList.toggle('btn-resume', hasLocalResume);
+          autoBtn.classList.toggle('btn-primary', !hasLocalResume);
+          if (hasLocalResume) {
+            autoBtn.textContent = `💾 ▶ המשך מהכונן (${formatClock(currentSavedProgress.position_sec)})`;
+            if (restartBtn) restartBtn.classList.remove('hidden');
+          } else {
+            autoBtn.textContent = '💾 ▶ נגן ישירות מהכונן המקומי';
+            if (restartBtn) restartBtn.classList.add('hidden');
+          }
           summaryEl.textContent = 'קובץ מקומי מאומת מוכן לניגון מיידי!';
           listEl.innerHTML = '';
           return;
@@ -3746,7 +4550,7 @@
         return;
       }
 
-      const hasResume = !!(currentSavedProgress && !currentSavedProgress.completed && currentSavedProgress.position_sec >= 45);
+      const hasResume = !!(currentSavedProgress && !currentSavedProgress.completed && currentSavedProgress.position_sec >= 15);
       autoBtn.classList.remove('hidden');
       autoBtn.classList.toggle('btn-resume', hasResume);
       autoBtn.classList.toggle('btn-primary', !hasResume);
@@ -3858,9 +4662,9 @@
         }
       }
 
-      const resumeSec = (useResume && currentSavedProgress && currentSavedProgress.position_sec >= 45)
+      const resumeSec = (useResume && currentSavedProgress && !currentSavedProgress.completed && currentSavedProgress.position_sec >= 15)
         ? Number(currentSavedProgress.position_sec)
-        : 0;
+        : null;
 
       const payload = {
         title: selectedTitle.name,
@@ -3879,7 +4683,8 @@
         fail_fast_sec: 14,
         auto_fallback: true,
         max_attempts: 21,
-        resume_from_sec: resumeSec
+        resume_from_sec: useResume ? resumeSec : 0,
+        from_start: !useResume
       };
 
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -3933,6 +4738,11 @@
       } catch (e) {
         showToast('שגיאת Seek: ' + e.message);
       }
+    }
+
+    async function restartPlaybackFromStart() {
+      showToast('↺ חוזר להתחלת הסרט (0:00:00)...');
+      await seekAbsolute(0);
     }
 
     let liveSubCache = [];
@@ -4181,10 +4991,61 @@
         playing: '▶ מנגן בטלוויזיה',
         paused: '⏸ מושהה',
         seeking: '⏩ קופץ בזמן...',
+        recovering: '⚡ משחזר ניגון אוטומטית...',
         stopped: '⏹ הופסק',
         error: '❌ שגיאה'
       };
       return map[st] || st;
+    }
+
+    let lastRenderedStatus = 'idle';
+
+    async function resumeAfterError() {
+      const s = currentState || {};
+      if (!s.imdb_id) return;
+      const pb = s.playback || {};
+      const resumeSec = (pb.rel_time_sec && pb.rel_time_sec >= 15) ? Number(pb.rel_time_sec) : null;
+      if (s.media_type === 'memory') {
+        const memId = String(s.imdb_id).replace(/^mem_/, '');
+        return playMemory(memId, resumeSec || 0);
+      }
+      if (pb.is_local) {
+        try {
+          const res = await fetch('/api/play', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              title: s.title || s.imdb_id,
+              imdb_id: s.imdb_id,
+              year: s.year || '',
+              poster: s.poster || '',
+              media_type: s.media_type || 'movie',
+              season: s.season,
+              episode: s.episode,
+              candidates: [],
+              subtitle_mode: 'auto',
+              resume_from_sec: resumeSec,
+              from_start: false
+            })
+          });
+          const data = await res.json();
+          if (!res.ok) throw new Error(data.detail || 'Resume failed');
+          renderState(data);
+          showToast(`▶ ממשיך ניגון מהכונן${resumeSec ? ` מ-${formatClock(resumeSec)}` : ''}...`);
+          return;
+        } catch (e) {
+          showToast('❌ ' + e.message);
+        }
+      }
+      openTitle({
+        imdb_id: s.imdb_id,
+        name: s.title,
+        year: s.year,
+        media_type: s.media_type || 'movie',
+        poster: s.poster,
+        season: s.season,
+        episode: s.episode
+      });
     }
 
     function renderState(s) {
@@ -4221,8 +5082,23 @@
       badge.className = 'state-badge ' + (
         s.status === 'playing' ? 'playing' :
         s.status === 'error' ? 'error' :
-        s.status === 'prebuffering' ? 'prebuffering' : ''
+        (s.status === 'prebuffering' || s.status === 'recovering') ? 'prebuffering' : ''
       );
+
+      const errResumeBtn = document.getElementById('resumeAfterErrorBtn');
+      if (errResumeBtn) {
+        const showErrResume = (s.status === 'error' && !!s.imdb_id);
+        errResumeBtn.classList.toggle('hidden', !showErrResume);
+        if (showErrResume) {
+          const clk = (pb.rel_time_sec && pb.rel_time_sec >= 15) ? formatClock(pb.rel_time_sec) : '';
+          errResumeBtn.textContent = clk ? `▶ המשך מ-${clk}` : '▶ המשך מהנקודה';
+        }
+      }
+      if (lastRenderedStatus !== s.status && (s.status === 'error' || s.status === 'stopped')) {
+        loadHome();
+        refreshDownloads();
+      }
+      lastRenderedStatus = s.status || 'idle';
 
       // Telemetry & Parallel 3-Torrent Race Dashboard
       const t = s.telemetry;
@@ -4345,7 +5221,7 @@
       }
 
       // Remote controls
-      const showRemote = ['playing', 'paused', 'seeking', 'casting'].includes(s.status);
+      const showRemote = ['playing', 'paused', 'seeking', 'casting', 'recovering'].includes(s.status);
       document.getElementById('remoteSection').classList.toggle('hidden', !showRemote);
       document.getElementById('liveSubBtn').classList.toggle('hidden', !showRemote);
       if (!showRemote) document.getElementById('liveSubDrawer').classList.add('hidden');
@@ -4489,8 +5365,11 @@
       }
     }
 
-    async function playCompletedDownload(job) {
+    async function playCompletedDownload(job, fromStart = false) {
       try {
+        const savedPos = (!fromStart && job.saved_progress && job.saved_progress.position_sec >= 15)
+          ? Number(job.saved_progress.position_sec)
+          : null;
         const res = await fetch('/api/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -4503,13 +5382,19 @@
             season: job.season,
             episode: job.episode,
             candidates: [],
-            subtitle_mode: 'auto'
+            subtitle_mode: 'auto',
+            resume_from_sec: fromStart ? 0 : savedPos,
+            from_start: Boolean(fromStart)
           })
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Play failed');
         renderState(data);
-        showToast(`💾 מנגן ישירות מהכונן: ${job.title}`);
+        showToast(
+          savedPos
+            ? `💾 ממשיך מהכונן מ-${formatClock(savedPos)}: ${job.title}`
+            : `💾 מנגן ישירות מהכונן: ${job.title}`
+        );
       } catch (e) {
         showToast('❌ ' + e.message);
       }
@@ -4543,11 +5428,19 @@
         const isRunning = ['queued', 'racing', 'downloading', 'validating'].includes(j.status);
         const etaTxt = (j.eta_sec && j.eta_sec > 0) ? `נותר ~${Math.ceil(j.eta_sec / 60)} דק׳` : '';
         const statusIcon = j.status === 'completed' ? '✅' : (j.status === 'error' ? '❌' : '⬇');
+        const savedPos = (j.status === 'completed' && j.saved_progress && j.saved_progress.position_sec >= 15)
+          ? Number(j.saved_progress.position_sec)
+          : 0;
+        const playBtnHtml = j.status === 'completed'
+          ? (savedPos >= 15
+              ? `<button class="btn btn-resume btn-sm dl-play-btn">▶ המשך מ-${formatClock(savedPos)}</button><button class="btn btn-sm dl-restart-btn" title="צפייה מהתחלה">↺ מהתחלה</button>`
+              : `<button class="btn btn-primary btn-sm dl-play-btn">▶ נגן מהכונן</button>`)
+          : '';
         item.innerHTML = `
           <div class="dl-job-top">
             <div class="dl-job-title">${statusIcon} ${escapeHtml(j.title)}${epTag}</div>
             <div style="display:flex; gap:6px; flex-shrink:0;">
-              ${j.status === 'completed' ? `<button class="btn btn-primary btn-sm dl-play-btn">▶ נגן מהכונן</button>` : ''}
+              ${playBtnHtml}
               <button class="btn btn-sm ${isRunning ? 'btn-danger' : ''} dl-cancel-btn">${isRunning ? '✕ בטל' : 'הסר'}</button>
             </div>
           </div>
@@ -4558,7 +5451,9 @@
           </div>
         `;
         const pBtn = item.querySelector('.dl-play-btn');
-        if (pBtn) pBtn.onclick = () => playCompletedDownload(j);
+        if (pBtn) pBtn.onclick = () => playCompletedDownload(j, false);
+        const rBtn = item.querySelector('.dl-restart-btn');
+        if (rBtn) rBtn.onclick = () => playCompletedDownload(j, true);
         item.querySelector('.dl-cancel-btn').onclick = () => cancelDownloadJob(j.job_id);
         list.appendChild(item);
       });

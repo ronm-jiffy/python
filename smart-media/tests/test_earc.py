@@ -5,9 +5,16 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from config import Config
-from earc_diagnostics import ProbeResult, diagnose_earc_health, perform_earc_soft_reset
+from earc_diagnostics import (
+    EarcAutoHealWatchdog,
+    ProbeResult,
+    diagnose_earc_health,
+    perform_earc_soft_reset,
+    probe_ambeo_soundbar,
+)
 from history_store import HistoryStore
 
 try:
@@ -202,6 +209,223 @@ class TestEarcDiagnosticsDry(unittest.TestCase):
             body = r_mcp.json()["result"]
             self.assertFalse(body["isError"])
             self.assertTrue(body["structuredContent"]["dry_run"])
+
+            # Ambeo restart & calibration dry-run endpoints
+            store.set_setting("ambeo_ip", "10.0.1.221")
+            r_amb_rst = client.post("/api/earc/ambeo-restart", json={"dry_run": True})
+            self.assertEqual(r_amb_rst.status_code, 200)
+            self.assertTrue(r_amb_rst.json()["ok"])
+            self.assertTrue(r_amb_rst.json()["dry_run"])
+
+            r_amb_cal = client.post("/api/earc/ambeo-calibration", json={"action": "start", "dry_run": True})
+            self.assertEqual(r_amb_cal.status_code, 200)
+            self.assertEqual(r_amb_cal.json()["action"], "start")
+
+            r_wd = client.get("/api/earc/watchdog")
+            self.assertEqual(r_wd.status_code, 200)
+            self.assertTrue(r_wd.json()["enabled"])
+
+    def test_stage1b_ambeo_reboot_recovers_without_tv_reboot(self) -> None:
+        calls = {"keys": [], "tv_reboot": 0, "ambeo_reboot": 0, "diag": 0}
+
+        def fake_diag():
+            calls["diag"] += 1
+            if calls["diag"] <= 2:
+                return {"healthy": False, "failure_stage": "audio_output_desync", "recommendation": "reset"}
+            return {"healthy": True, "failure_stage": "healthy", "recommendation": "ok"}
+
+        res = perform_earc_soft_reset(
+            tv_ip="10.0.1.197",
+            ambeo_ip="10.0.1.221",
+            strategy="auto",
+            dry_run=False,
+            diagnose_fn=fake_diag,
+            send_key_fn=lambda k: calls["keys"].append(k) or True,
+            soft_reboot_fn=lambda: calls.__setitem__("tv_reboot", calls["tv_reboot"] + 1) or {"ok": True},
+            ambeo_select_tv_fn=lambda: None,
+            ambeo_reboot_fn=lambda: calls.__setitem__("ambeo_reboot", calls["ambeo_reboot"] + 1) or {"ok": True},
+            sleep_fn=lambda _s: None,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["stage_used"], "ambeo_reboot")
+        self.assertEqual(calls["ambeo_reboot"], 1)
+        self.assertEqual(calls["tv_reboot"], 0)
+
+    def test_detects_earc_no_audio_signal_and_watchdog_auto_heals(self) -> None:
+        ok_rest = lambda _ip: ProbeResult("tv_rest", True, 5.0, {"is_awake": True})
+        ok_dlna = lambda _ip: ProbeResult("tv_dlna_audio", True, 6.0, {"port_9197": "open", "volume": 0, "muted": False})
+
+        # Unmuted Ambeo on HDMI TV with 0 channels / 0 Hz -> earc_no_audio_signal!
+        silent_ambeo = lambda _ip: ProbeResult(
+            "ambeo_soundbar",
+            True,
+            10.0,
+            {
+                "configured": True,
+                "ip": "10.0.1.221",
+                "active_input": "HDMI TV",
+                "is_earc_input": True,
+                "audio_channels": 0,
+                "sample_frequency": 0,
+                "has_audio_signal": False,
+                "muted": False,
+            },
+        )
+        r_silent = diagnose_earc_health("10.0.1.197", "10.0.1.221", ok_rest, ok_dlna, silent_ambeo)
+        self.assertFalse(r_silent["healthy"])
+        self.assertEqual(r_silent["failure_stage"], "earc_no_audio_signal")
+
+        # Intentionally muted Ambeo -> do NOT flag as broken eARC
+        muted_ambeo = lambda _ip: ProbeResult(
+            "ambeo_soundbar",
+            True,
+            10.0,
+            {
+                "configured": True,
+                "ip": "10.0.1.221",
+                "active_input": "HDMI TV",
+                "is_earc_input": True,
+                "audio_channels": 0,
+                "sample_frequency": 0,
+                "has_audio_signal": False,
+                "muted": True,
+            },
+        )
+        r_muted = diagnose_earc_health("10.0.1.197", "10.0.1.221", ok_rest, ok_dlna, muted_ambeo)
+        self.assertTrue(r_muted["healthy"])
+
+        # Watchdog requires 2 consecutive polls, heals once, respects cooldown!
+        state = {"heals": 0, "recovered": False, "now": 1000.0}
+
+        def fake_diag(_tv, _amb):
+            if state["recovered"]:
+                return {
+                    "healthy": True,
+                    "failure_stage": "healthy",
+                    "probes": {"ambeo_soundbar": {"details": {"audio_codec": "pcm", "audio_channels": 2, "sample_frequency": 48000}}},
+                }
+            return {"healthy": False, "failure_stage": "earc_no_audio_signal", "probes": {}}
+
+        def fake_heal(_amb, _tv):
+            state["heals"] += 1
+            state["recovered"] = True
+            return {"ok": True, "actions": ["ambeo_refresh_poll", "ambeo_select_hdmiarc"]}
+
+        wd = EarcAutoHealWatchdog(
+            get_tv_ip=lambda: "10.0.1.197",
+            get_ambeo_ip=lambda: "10.0.1.221",
+            confirm_polls=2,
+            cooldown_sec=600.0,
+            diagnose_fn=fake_diag,
+            heal_fn=fake_heal,
+            sleep_fn=lambda _s: None,
+            clock_fn=lambda: state["now"],
+        )
+
+        # Tick 1: observes only (no heal yet)
+        t1 = wd.tick()
+        self.assertEqual(t1["action"], "observing")
+        self.assertEqual(state["heals"], 0)
+
+        # Tick 2: sustained silence -> auto-heals and recovers!
+        t2 = wd.tick()
+        self.assertEqual(t2["action"], "healed")
+        self.assertTrue(t2["recovered"])
+        self.assertEqual(state["heals"], 1)
+
+        # If silence returns within 10-minute cooldown -> cooldown blocks spam!
+        state["recovered"] = False
+        state["now"] = 1050.0
+        wd.tick()  # streak 1
+        t_cd = wd.tick()  # streak 2, inside cooldown
+        self.assertEqual(t_cd["action"], "cooldown")
+        self.assertEqual(state["heals"], 1)
+
+    def test_ambeo_probe_empty_input_and_spotify_guard(self) -> None:
+        """Empty active_input or Spotify Connect must set is_earc_input=False and never trigger earc_no_audio_signal."""
+        ok_rest = lambda _ip: ProbeResult("tv_rest", True, 5.0, {"is_awake": True})
+        ok_dlna = lambda _ip: ProbeResult("tv_dlna_audio", True, 6.0, {"port_9197": "open", "volume": 15, "muted": False})
+
+        # Case 1: Empty active_input and empty popcorn:inputChange/selected -> is_earc_input=False
+        def fake_get_empty(_ip, path, **_kw):
+            if path == "player:player/data":
+                return [{"value": {"state": "stopped", "trackRoles": {"title": "", "mediaData": {"resources": [{"nrAudioChannels": 0, "sampleFrequency": 0}]}}}}]
+            if path == "popcorn:inputChange/selected":
+                return []
+            if path == "settings:/mediaPlayer/mute":
+                return [{"bool_": False}]
+            return []
+
+        with patch("earc_diagnostics._ambeo_get", side_effect=fake_get_empty):
+            res = probe_ambeo_soundbar("10.0.1.221")
+        self.assertTrue(res.ok)
+        self.assertFalse(res.details["is_earc_input"])
+        diag = diagnose_earc_health("10.0.1.197", "10.0.1.221", ok_rest, ok_dlna, lambda _ip: res)
+        self.assertNotEqual(diag["failure_stage"], "earc_no_audio_signal")
+
+        # Case 2: Spotify Connect active (serviceID='spotify', even if track title mentions 'TV')
+        def fake_get_spotify(_ip, path, **_kw):
+            if path == "player:player/data":
+                return [{
+                    "value": {
+                        "state": "playing",
+                        "trackRoles": {
+                            "title": "TV Party",
+                            "mediaData": {
+                                "metaData": {"serviceID": "spotify"},
+                                "resources": [{"nrAudioChannels": 0, "sampleFrequency": 0}],
+                            },
+                        },
+                    }
+                }]
+            if path == "popcorn:inputChange/selected":
+                return [{"value": {"popcornInputId": "hdmiarc"}}]
+            if path == "settings:/mediaPlayer/mute":
+                return [{"bool_": False}]
+            return []
+
+        with patch("earc_diagnostics._ambeo_get", side_effect=fake_get_spotify):
+            res_sp = probe_ambeo_soundbar("10.0.1.221")
+        self.assertTrue(res_sp.ok)
+        self.assertFalse(res_sp.details["is_earc_input"])
+        self.assertEqual(res_sp.details["service_id"], "spotify")
+        diag_sp = diagnose_earc_health("10.0.1.197", "10.0.1.221", ok_rest, ok_dlna, lambda _ip: res_sp)
+        self.assertNotEqual(diag_sp["failure_stage"], "earc_no_audio_signal")
+
+        # Case 3: popcorn:inputChange/selected reports 'spotify' with empty title
+        def fake_get_sel_spotify(_ip, path, **_kw):
+            if path == "player:player/data":
+                return [{"value": {"state": "playing", "trackRoles": {"title": "", "mediaData": {"resources": [{"nrAudioChannels": 0, "sampleFrequency": 0}]}}}}]
+            if path == "popcorn:inputChange/selected":
+                return [{"value": {"popcornInputId": "spotify"}}]
+            if path == "settings:/mediaPlayer/mute":
+                return [{"bool_": False}]
+            return []
+
+        with patch("earc_diagnostics._ambeo_get", side_effect=fake_get_sel_spotify):
+            res_sel = probe_ambeo_soundbar("10.0.1.221")
+        self.assertTrue(res_sel.ok)
+        self.assertFalse(res_sel.details["is_earc_input"])
+        self.assertEqual(res_sel.details["selected_input"], "spotify")
+        diag_sel = diagnose_earc_health("10.0.1.197", "10.0.1.221", ok_rest, ok_dlna, lambda _ip: res_sel)
+        self.assertNotEqual(diag_sel["failure_stage"], "earc_no_audio_signal")
+
+        # Case 4: Real HDMI eARC silence still triggers earc_no_audio_signal
+        def fake_get_earc_silent(_ip, path, **_kw):
+            if path == "player:player/data":
+                return [{"value": {"state": "playing", "trackRoles": {"title": "HDMI TV", "mediaData": {"resources": [{"nrAudioChannels": 0, "sampleFrequency": 0}]}}}}]
+            if path == "popcorn:inputChange/selected":
+                return [{"value": {"popcornInputId": "hdmiarc"}}]
+            if path == "settings:/mediaPlayer/mute":
+                return [{"bool_": False}]
+            return []
+
+        with patch("earc_diagnostics._ambeo_get", side_effect=fake_get_earc_silent):
+            res_earc = probe_ambeo_soundbar("10.0.1.221")
+        self.assertTrue(res_earc.ok)
+        self.assertTrue(res_earc.details["is_earc_input"])
+        diag_earc = diagnose_earc_health("10.0.1.197", "10.0.1.221", ok_rest, ok_dlna, lambda _ip: res_earc)
+        self.assertEqual(diag_earc["failure_stage"], "earc_no_audio_signal")
 
 
 if __name__ == "__main__":

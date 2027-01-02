@@ -6,11 +6,14 @@ transcoding and minimal CPU usage.
 
 from __future__ import annotations
 
+import email.utils
 import http.client
 import mimetypes
 import os
 import re
+import socket
 import threading
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -95,6 +98,23 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
     base_url: str = ""
     chunk_size: int = 256 * 1024
     verbose: bool = False
+
+    def setup(self) -> None:
+        super().setup()
+        # Tune TCP socket for multi-hour 4K Direct Play streaming to Samsung Tizen TVs:
+        # - TCP_NODELAY avoids Nagle delays on Range/header handshakes
+        # - SO_KEEPALIVE keeps paused/long connections alive and detects dead peers cleanly
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            if hasattr(socket, "TCP_KEEPIDLE"):
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPIDLE, 30)
+            if hasattr(socket, "TCP_KEEPINTVL"):
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 10)
+            if hasattr(socket, "TCP_KEEPCNT"):
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 6)
+        except OSError:
+            pass
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002
         msg = format % args
@@ -192,9 +212,9 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
                     break
                 try:
                     self.wfile.write(chunk)
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError):
                     break
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError):
             pass
         except Exception as exc:
             http_logger.error("Upstream proxy error (%s): %s", self.upstream_video_name, exc)
@@ -205,12 +225,15 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
         finally:
             conn.close()
 
-    def _send_common_headers(self, file_path: Path, is_subtitle: bool) -> None:
+    def _send_common_headers(self, file_path: Path, is_subtitle: bool, stat_res: Optional[os.stat_result] = None) -> None:
         self.send_header("Content-Type", guess_mime_type(file_path))
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Connection", "close")
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("transferMode.dlna.org", "Streaming" if not is_subtitle else "Background")
+        if stat_res is not None:
+            self.send_header("Last-Modified", email.utils.formatdate(stat_res.st_mtime, usegmt=True))
+            self.send_header("ETag", f'"{stat_res.st_size}-{int(stat_res.st_mtime)}"')
         if self.headers.get("getcontentFeatures.dlna.org") == "1":
             self.send_header("contentFeatures.dlna.org", "DLNA.ORG_OP=01;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000")
         if is_subtitle:
@@ -379,7 +402,8 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
             self.send_error(HTTPStatus.NOT_FOUND, "File not found")
             return
 
-        file_size = os.path.getsize(target)
+        stat_res = os.stat(target)
+        file_size = stat_res.st_size
         range_header = self.headers.get("Range")
 
         if range_header:
@@ -392,7 +416,7 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
             start, end = parsed
             content_length = end - start + 1
             self.send_response(HTTPStatus.PARTIAL_CONTENT)
-            self._send_common_headers(target, is_subtitle)
+            self._send_common_headers(target, is_subtitle, stat_res=stat_res)
             self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
             self.send_header("Content-Length", str(content_length))
             self.end_headers()
@@ -400,25 +424,61 @@ class MediaRequestHandler(BaseHTTPRequestHandler):
             start, end = 0, max(file_size - 1, 0)
             content_length = file_size
             self.send_response(HTTPStatus.OK)
-            self._send_common_headers(target, is_subtitle)
+            self._send_common_headers(target, is_subtitle, stat_res=stat_res)
             self.send_header("Content-Length", str(content_length))
             self.end_headers()
 
         if not send_body or content_length == 0:
             return
 
-        with target.open("rb") as fh:
-            fh.seek(start)
-            remaining = content_length
-            while remaining > 0:
-                chunk = fh.read(min(self.chunk_size, remaining))
-                if not chunk:
-                    break
-                try:
-                    self.wfile.write(chunk)
-                except (BrokenPipeError, ConnectionResetError):
-                    break
-                remaining -= len(chunk)
+        t_start = time.monotonic()
+        bytes_sent = 0
+        disconnect_err: Optional[str] = None
+        try:
+            with target.open("rb") as fh:
+                fh.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    try:
+                        chunk = fh.read(min(self.chunk_size, remaining))
+                    except OSError as read_exc:
+                        http_logger.error(
+                            "Local disk read error on %s at offset %d: %s",
+                            target.name,
+                            start + bytes_sent,
+                            read_exc,
+                        )
+                        disconnect_err = f"disk_read:{type(read_exc).__name__}:{read_exc}"
+                        break
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError, OSError) as net_exc:
+                        disconnect_err = f"net:{type(net_exc).__name__}"
+                        break
+                    n = len(chunk)
+                    bytes_sent += n
+                    remaining -= n
+        finally:
+            elapsed = time.monotonic() - t_start
+            if not is_subtitle and disconnect_err and elapsed >= 5.0:
+                http_logger.info(
+                    "Local stream closed (%s) | file=%s offset=%d sent=%.1fMB elapsed=%.0fs",
+                    disconnect_err,
+                    target.name,
+                    start + bytes_sent,
+                    bytes_sent / (1024 * 1024),
+                    elapsed,
+                )
+
+
+class _ResilientMediaHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer tuned for long-running LAN video streams."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 32
 
 
 class MediaServer:
@@ -527,7 +587,7 @@ class MediaServer:
             },
         )
         self._handler_cls = handler_cls
-        self._httpd = ThreadingHTTPServer((self.host, self.port), handler_cls)
+        self._httpd = _ResilientMediaHTTPServer((self.host, self.port), handler_cls)
         handler_cls.base_url = self.base_url
         self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
         self._thread.start()

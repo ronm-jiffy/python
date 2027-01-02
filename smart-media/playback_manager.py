@@ -133,6 +133,8 @@ class PlaybackManager:
         self._subtitle_switch_event = threading.Event()
         self._seek_grace_until: float = 0.0
         self._sub_version: int = 0
+        self._explicit_restart: bool = False
+        self._manual_seek_happened: bool = False
 
         self._state: Dict[str, Any] = self._idle_state()
 
@@ -268,14 +270,26 @@ class PlaybackManager:
             except Exception:
                 pass
 
-    def _save_current_progress(self, force: bool = False, min_pos_sec: float = 0.0) -> None:
+    def _can_rewind_saved_progress(self, cur_rel_sec: float) -> bool:
+        """Allow overwriting a further saved position only after manual seek or explicit 'Watch from Start'."""
+        with self._lock:
+            return bool(self._manual_seek_happened or self._explicit_restart)
+
+    def _save_current_progress(
+        self,
+        force: bool = False,
+        min_pos_sec: float = 0.0,
+        preserve_further: bool = False,
+        explicit_pos_sec: Optional[float] = None,
+    ) -> None:
         with self._lock:
             st = self._state
             imdb_id = str(st.get("imdb_id") or "")
             if not imdb_id:
                 return
             pb = st.get("playback") or {}
-            pos = max(float(pb.get("rel_time_sec") or 0.0), float(min_pos_sec))
+            base_pos = float(explicit_pos_sec) if explicit_pos_sec is not None else float(pb.get("rel_time_sec") or 0.0)
+            pos = max(base_pos, float(min_pos_sec))
             dur = float(pb.get("duration_sec") or 0.0)
             if not force and pos < 15.0:
                 return
@@ -319,6 +333,7 @@ class PlaybackManager:
                 last_info_hash=info_hash,
                 last_torrent=last_torrent,
                 source="local",
+                preserve_further_progress=preserve_further,
             )
         except Exception:
             pass
@@ -340,13 +355,19 @@ class PlaybackManager:
         prebuffer_mb: float = 35.0,
         fail_fast_sec: float = 16.0,
         auto_fallback: bool = True,
-        resume_from_sec: float = 0.0,
+        resume_from_sec: Optional[float] = None,
+        from_start: bool = False,
         max_attempts: int = 20,
+        direct_local_file: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Cancel any active stream and begin preparing & casting in a background worker."""
         has_local_hit = False
         has_active_dl = False
-        if not candidates and self.local_media is not None:
+        if direct_local_file:
+            if not Path(direct_local_file).is_file():
+                raise ValueError(f"Local media file not found: {direct_local_file}")
+            has_local_hit = True
+        elif not candidates and self.local_media is not None:
             has_local_hit = (
                 self.local_media.find_local_media(
                     imdb_id=imdb_id,
@@ -372,11 +393,44 @@ class PlaybackManager:
         # Stop previous session cleanly first
         self.stop(notify_idle=False)
 
+        # Auto-resolve saved Continue Watching position when caller omitted resume_from_sec
+        # (unless from_start=True was explicitly requested).
+        effective_resume = 0.0
+        auto_resumed = False
+        explicit_restart = bool(from_start)
+        if from_start:
+            effective_resume = 0.0
+        elif resume_from_sec is not None:
+            effective_resume = max(0.0, float(resume_from_sec))
+        elif imdb_id:
+            try:
+                saved = self.history_store.get_item_progress(
+                    imdb_id=imdb_id,
+                    media_type=media_type,
+                    season=season,
+                    episode=episode,
+                )
+                if (
+                    saved
+                    and not saved.get("completed")
+                    and float(saved.get("position_sec") or 0.0) >= 15.0
+                    and (
+                        float(saved.get("duration_sec") or 0.0) == 0.0
+                        or float(saved.get("progress_pct") or 0.0) < 92.0
+                    )
+                ):
+                    effective_resume = float(saved["position_sec"])
+                    auto_resumed = True
+            except Exception:
+                pass
+
         with self._lock:
             self._session_id += 1
             sid = self._session_id
             self._cancel_event = threading.Event()
             cancel_ev = self._cancel_event
+            self._explicit_restart = explicit_restart
+            self._manual_seek_happened = False
             self._state = self._idle_state()
             self._state.update(
                 {
@@ -392,7 +446,12 @@ class PlaybackManager:
                 }
             )
 
-        self._update_state(log_msg=f"מתחיל הזרמה עבור {title}...")
+        start_msg = (
+            f"מתחיל הזרמה עבור {title} (המשך אוטומטי מ-{format_dlna_time(effective_resume)})..."
+            if auto_resumed
+            else f"מתחיל הזרמה עבור {title}..."
+        )
+        self._update_state(log_msg=start_msg)
 
         worker = threading.Thread(
             target=self._run_session,
@@ -413,8 +472,9 @@ class PlaybackManager:
                 "prebuffer_mb": prebuffer_mb,
                 "fail_fast_sec": fail_fast_sec,
                 "auto_fallback": auto_fallback,
-                "resume_from_sec": resume_from_sec,
+                "resume_from_sec": effective_resume,
                 "max_attempts": max_attempts,
+                "direct_local_file": direct_local_file,
             },
             daemon=True,
         )
@@ -443,6 +503,7 @@ class PlaybackManager:
         auto_fallback: bool,
         resume_from_sec: float = 0.0,
         max_attempts: int = 20,
+        direct_local_file: Optional[str] = None,
     ) -> None:
         try:
             # 1. Download Hebrew subtitles
@@ -511,7 +572,18 @@ class PlaybackManager:
             video_desc = ""
             last_err = ""
 
-            if self.local_media is not None:
+            local_hit: Optional[Dict[str, Any]] = None
+            if direct_local_file:
+                dp = Path(direct_local_file)
+                if dp.is_file():
+                    local_hit = {
+                        "id": None,
+                        "file_path": str(dp),
+                        "exists": True,
+                        "hdr_type": "",
+                        "audio_codec": "",
+                    }
+            elif self.local_media is not None:
                 local_hit = self.local_media.find_local_media(
                     imdb_id=imdb_id,
                     title=title,
@@ -520,20 +592,22 @@ class PlaybackManager:
                     episode=episode,
                     scan_if_missing=True,
                 )
-                if local_hit is not None and local_hit.get("exists"):
-                    cand_local_path = Path(str(local_hit["file_path"]))
-                    self._update_state(
-                        status="probing",
-                        log_msg=f"💾 נמצא קובץ מקומי מאומת ({cand_local_path.name}) — מבטל P2P ומנגן ישירות מהכונן!",
-                    )
-                    try:
-                        media_info = probe_media(cand_local_path, timeout=10.0)
-                        if media_info.duration_sec > 0:
-                            duration_sec = media_info.duration_sec
-                        decision = decide_playback(media_info)
-                        if media_info.video:
-                            video_desc = f"{media_info.video.codec_name.upper()} {media_info.video.width}x{media_info.video.height}"
-                        local_file_path = cand_local_path
+
+            if local_hit is not None and local_hit.get("exists"):
+                cand_local_path = Path(str(local_hit["file_path"]))
+                self._update_state(
+                    status="probing",
+                    log_msg=f"💾 נמצא קובץ מקומי מאומת ({cand_local_path.name}) — מנגן ישירות מהכונן!",
+                )
+                try:
+                    media_info = probe_media(cand_local_path, timeout=10.0)
+                    if media_info.duration_sec > 0 and media_info.duration_sec < 12 * 3600:
+                        duration_sec = media_info.duration_sec
+                    decision = decide_playback(media_info)
+                    if media_info.video:
+                        video_desc = f"{media_info.video.codec_name.upper()} {media_info.video.width}x{media_info.video.height}"
+                    local_file_path = cand_local_path
+                    if local_hit.get("id") is not None and self.local_media is not None:
                         local_media_id = int(local_hit["id"])
                         meta_path = self.local_media.thumbs_dir / f"media_{local_media_id}.json"
                         if meta_path.is_file():
@@ -550,55 +624,55 @@ class PlaybackManager:
                                 daemon=True,
                             ).start()
 
-                        fsize = cand_local_path.stat().st_size
-                        prepared = PreparedStream(
-                            info_hash="",
-                            file_id=0,
-                            file_name=cand_local_path.name,
+                    fsize = cand_local_path.stat().st_size
+                    prepared = PreparedStream(
+                        info_hash="",
+                        file_id=0,
+                        file_name=cand_local_path.name,
+                        file_size_bytes=fsize,
+                        stream_url=str(cand_local_path),
+                        telemetry=TelemetrySnapshot(
+                            info_hash="local",
+                            title=cand_local_path.name,
                             file_size_bytes=fsize,
-                            stream_url=str(cand_local_path),
-                            telemetry=TelemetrySnapshot(
-                                info_hash="local",
-                                title=cand_local_path.name,
-                                file_size_bytes=fsize,
-                                phase="local",
-                                message="Direct Local Disk Playback",
-                            ),
-                            candidate=None,
-                        )
-                        self._update_state(
-                            candidate={
-                                "attempt": 1,
-                                "total_attempts": 1,
-                                "title": f"💾 {cand_local_path.name}",
-                                "info_hash": "",
-                                "size_gb": round(fsize / (1024 ** 3), 2),
-                                "seeders": 0,
-                                "provider": "Local Disk",
-                                "score": 999,
-                                "resolution": f"{media_info.video.height}p" if media_info.video else "",
-                                "hdr": [local_hit.get("hdr_type")] if local_hit.get("hdr_type") else [],
-                                "audio_codec": local_hit.get("audio_codec") or "",
-                                "needs_audio_remux": decision.mode == "audio_remux",
-                                "is_local": True,
-                            },
-                            playback={
-                                "duration": format_dlna_time(duration_sec),
-                                "duration_sec": duration_sec,
-                                "audio_mode": decision.mode,
-                                "audio_reason": decision.reason,
-                                "video_info": video_desc,
-                                "is_local": True,
-                                "local_media_id": local_media_id,
-                                "thumb_meta": local_thumb_meta,
-                            },
-                            log_msg=f"💾 זיהוי מקומי: {video_desc} | מצב אודיו: {decision.mode}",
-                        )
-                    except Exception as loc_exc:
-                        logger.warning("[s=%s] Local file probe failed (%s), falling back to P2P", session_id, loc_exc)
-                        local_file_path = None
-                        local_media_id = None
-                        prepared = None
+                            phase="local",
+                            message="Direct Local Disk Playback",
+                        ),
+                        candidate=None,
+                    )
+                    self._update_state(
+                        candidate={
+                            "attempt": 1,
+                            "total_attempts": 1,
+                            "title": f"💾 {cand_local_path.name}",
+                            "info_hash": "",
+                            "size_gb": round(fsize / (1024 ** 3), 2),
+                            "seeders": 0,
+                            "provider": "Local Disk",
+                            "score": 999,
+                            "resolution": f"{media_info.video.height}p" if media_info.video else "",
+                            "hdr": [local_hit.get("hdr_type")] if local_hit.get("hdr_type") else [],
+                            "audio_codec": local_hit.get("audio_codec") or (media_info.audio_streams[0].codec_name if media_info.audio_streams else ""),
+                            "needs_audio_remux": decision.mode == "audio_remux",
+                            "is_local": True,
+                        },
+                        playback={
+                            "duration": format_dlna_time(duration_sec),
+                            "duration_sec": duration_sec,
+                            "audio_mode": decision.mode,
+                            "audio_reason": decision.reason,
+                            "video_info": video_desc,
+                            "is_local": True,
+                            "local_media_id": local_media_id,
+                            "thumb_meta": local_thumb_meta,
+                        },
+                        log_msg=f"💾 זיהוי מקומי: {video_desc} | מצב אודיו: {decision.mode}",
+                    )
+                except Exception as loc_exc:
+                    logger.warning("[s=%s] Local file probe failed (%s), falling back to P2P", session_id, loc_exc)
+                    local_file_path = None
+                    local_media_id = None
+                    prepared = None
 
             # 1c. Active Background Download Fast-Path: if this title/episode is currently
             #     downloading to the server, reuse its live TorrServer swarm immediately (zero race!)
@@ -1080,6 +1154,10 @@ class PlaybackManager:
             resume_done = (resume_from_sec < 10.0) or (base_start_sec >= 10.0)
             last_saved_ts = time.monotonic()
             last_logged_transport = None
+            last_good_rel_sec: float = max(0.0, float(resume_from_sec))
+            local_recovery_count: int = 0
+            last_recovery_ts: float = 0.0
+            max_local_recoveries: int = 3
             while not cancel_ev.is_set():
                 time.sleep(2.0)
                 if cancel_ev.is_set():
@@ -1089,6 +1167,7 @@ class PlaybackManager:
                         return
                     cur_client = self._dlna_client
                     cur_hash = self._active_hash
+                    cur_server = self._media_server
 
                 if cur_client is None:
                     break
@@ -1124,8 +1203,13 @@ class PlaybackManager:
                         if not play_confirmed:
                             play_confirmed = True
                             play_confirmed_at = time.monotonic()
-                            # Immediately record working torrent & in-progress rewatch state!
-                            self._save_current_progress(force=True, min_pos_sec=max(resume_from_sec, 16.0))
+                            # Immediately record working torrent & rewatch state WITHOUT ever clobbering
+                            # an existing further in-progress resume point (unless user explicitly clicked Watch from Start)!
+                            self._save_current_progress(
+                                force=True,
+                                min_pos_sec=max(resume_from_sec, 16.0),
+                                preserve_further=not self._explicit_restart,
+                            )
                         elif (
                             not success_recorded
                             and cur_hash
@@ -1141,6 +1225,7 @@ class PlaybackManager:
                             resume_done = True
                             target_sec = min(resume_from_sec, max(0.0, dur_s - 15.0)) if dur_s > 0 else resume_from_sec
                             target_str = format_dlna_time(target_sec)
+                            self._seek_grace_until = time.monotonic() + 20.0
                             self._update_state(
                                 status="seeking",
                                 log_msg=f"⏩ מכין באפר וממשיך צפייה מ-{target_str}...",
@@ -1161,6 +1246,7 @@ class PlaybackManager:
                                     logger.warning("[s=%s] Resume pre-warm warning: %s", session_id, wexc)
                             try:
                                 cur_client.seek(target_str)
+                                last_good_rel_sec = max(last_good_rel_sec, target_sec)
                                 self._update_state(
                                     status="playing",
                                     playback={"rel_time": target_str, "rel_time_sec": target_sec},
@@ -1170,21 +1256,13 @@ class PlaybackManager:
                                 self._update_state(log_msg=f"אזהרת קפיצה להמשך צפייה: {seek_exc}")
 
                     mapped_status = self._state.get("status", "playing")
-                    if self._subtitle_switch_event.is_set():
-                        # Pause STOPPED detection briefly while hot-swapping subtitle track
-                        continue
-
-                    if (t_state, t_status) != last_logged_transport:
-                        last_logged_transport = (t_state, t_status)
-                        logger.info(
-                            "[s=%s] TV transport: state=%s status=%s rel=%s/%s",
-                            session_id, t_state, t_status, rel, dur,
-                        )
 
                     if t_state == "PLAYING":
                         mapped_status = "playing"
                         if time.monotonic() < self._seek_grace_until and tv_rel_s > 0.5:
-                            self._seek_grace_until = 0.0
+                            # Exit seek grace only once TV has settled near expected position (not stuck at 0:00:01)
+                            if resume_done and (last_good_rel_sec < 30.0 or rel_s >= max(15.0, last_good_rel_sec - 30.0)):
+                                self._seek_grace_until = 0.0
                     elif t_state == "PAUSED_PLAYBACK":
                         mapped_status = "paused"
                     elif t_state == "TRANSITIONING":
@@ -1193,9 +1271,56 @@ class PlaybackManager:
                         # Ignore transient STOPPED(OK) while TV finishes buffering a long Seek / subtitle reload
                         mapped_status = "seeking"
                     elif t_state == "STOPPED" and (play_confirmed or t_status != "OK"):
-                        # CRITICAL: Never overwrite Continue Watching with 0:00:00 on ERROR_OCCURRED or unconfirmed stop!
-                        if t_status == "OK" and play_confirmed and rel_s >= 15.0:
-                            self._save_current_progress(force=False)
+                        # CRITICAL: Always preserve the exact last known playback position (NEVER wipe to 0)!
+                        best_pos = max(rel_s if rel_s >= 15.0 else 0.0, last_good_rel_sec)
+                        if play_confirmed and best_pos >= 15.0:
+                            self._save_current_progress(
+                                force=True,
+                                explicit_pos_sec=best_pos,
+                                preserve_further=not self._can_rewind_saved_progress(best_pos),
+                            )
+
+                        # Auto-recover transient Samsung Tizen DLNA ERROR_OCCURRED on verified local disk files!
+                        can_auto_recover = (
+                            t_status != "OK"
+                            and local_file_path is not None
+                            and local_file_path.is_file()
+                            and cur_server is not None
+                            and play_confirmed
+                            and local_recovery_count < max_local_recoveries
+                            and (last_recovery_ts == 0.0 or (time.monotonic() - last_recovery_ts) >= 30.0)
+                        )
+                        if can_auto_recover:
+                            local_recovery_count += 1
+                            last_recovery_ts = time.monotonic()
+                            recover_sec = max(0.0, best_pos - 3.0)
+                            logger.warning(
+                                "[s=%s] Local TV crash (%s at %s) — auto-recovering #%d/%d from %s",
+                                session_id,
+                                t_status,
+                                format_dlna_time(best_pos),
+                                local_recovery_count,
+                                max_local_recoveries,
+                                format_dlna_time(recover_sec),
+                            )
+                            recovered = self._recover_local_playback(
+                                session_id=session_id,
+                                cancel_ev=cancel_ev,
+                                client=cur_client,
+                                server=cur_server,
+                                recover_sec=recover_sec,
+                                attempt_no=local_recovery_count,
+                                max_attempts=max_local_recoveries,
+                                crash_status=t_status,
+                                crash_pos=best_pos,
+                            )
+                            if recovered:
+                                last_logged_transport = None
+                                last_saved_ts = time.monotonic()
+                                continue
+                            if cancel_ev.is_set():
+                                return
+
                         telem_now = self._state.get("telemetry") or {}
                         if cur_hash and t_status != "OK":
                             self.history_store.record_torrent_outcome(
@@ -1208,30 +1333,55 @@ class PlaybackManager:
                                 session_id, cur_hash[:12], t_status, rel,
                             )
                         logger.warning(
-                            "[s=%s] TV STOPPED (status=%s) at rel=%s/%s | speed=%.1fMbps peers=%s buf=%sMB",
+                            "[s=%s] TV STOPPED (status=%s) at rel=%s/%s (saved=%s) | speed=%.1fMbps peers=%s buf=%sMB",
                             session_id,
                             t_status,
                             rel,
                             dur,
+                            format_dlna_time(best_pos),
                             float(telem_now.get("download_speed_mbps") or 0.0),
                             telem_now.get("active_peers"),
                             round((telem_now.get("preloaded_bytes") or 0) / (1024 * 1024), 1),
                         )
+                        if t_status != "OK":
+                            if local_file_path is not None:
+                                err_msg = (
+                                    f"הטלוויזיה הפסיקה את הניגון מהכונן ({t_status}) ב-{format_dlna_time(best_pos)} — "
+                                    "נקודת ההמשך נשמרה, לחץ 'המשך מהנקודה' להמשך מיידי."
+                                )
+                            else:
+                                err_msg = (
+                                    f"הטלוויזיה דיווחה על שגיאת ניגון ({t_status}) — "
+                                    "נקודת ההמשך נשמרה והטורנט סומן כבעייתי, נסה לנגן שוב."
+                                )
+                        else:
+                            err_msg = ""
                         self._update_state(
                             status="error" if t_status != "OK" else "stopped",
-                            error=f"הטלוויזיה דיווחה על שגיאת ניגון ({t_status}) — הטורנט סומן כבעייתי, נסה לנגן שוב לטורנט אחר." if t_status != "OK" else "",
+                            error=err_msg,
                             playback={
                                 "transport_state": "STOPPED",
                                 "transport_status": t_status,
+                                "rel_time": format_dlna_time(best_pos) if best_pos >= 15.0 else display_rel,
+                                "rel_time_sec": best_pos if best_pos >= 15.0 else rel_s,
                             },
                             log_msg=(
-                                f"שגיאת ניגון בטלוויזיה ({t_status}, {rel}) — המיקום הקודם נשמר (לא אופס ל-0) ונוקה RAM."
+                                f"שגיאת ניגון בטלוויזיה ({t_status}, {format_dlna_time(best_pos)}) — המיקום נשמר בבטחה ונוקה RAM."
                                 if t_status != "OK"
-                                else f"הניגון הופסק מהטלוויזיה ({t_status}, {rel}) — נשמר מיקום ונוקה RAM."
+                                else f"הניגון הופסק מהטלוויזיה ({t_status}, {format_dlna_time(best_pos)}) — נשמר מיקום ונוקה RAM."
                             ),
                         )
                         self._cleanup_resources(stop_tv=False)
                         return
+
+                    if (
+                        t_state in ("PLAYING", "PAUSED_PLAYBACK")
+                        and t_status == "OK"
+                        and resume_done
+                        and time.monotonic() >= self._seek_grace_until
+                        and rel_s >= 15.0
+                    ):
+                        last_good_rel_sec = rel_s
 
                     # Also refresh live TorrServer speed/peers while watching
                     telem_update = None
@@ -1273,8 +1423,20 @@ class PlaybackManager:
                     if telem_update is not None:
                         updates["telemetry"] = telem_update
                     self._update_state(**updates)
-                    if play_confirmed and (time.monotonic() - last_saved_ts) >= 10.0:
-                        self._save_current_progress(force=False)
+                    if (
+                        play_confirmed
+                        and resume_done
+                        and time.monotonic() >= self._seek_grace_until
+                        and t_state in ("PLAYING", "PAUSED_PLAYBACK")
+                        and t_status == "OK"
+                        and rel_s >= 15.0
+                        and (time.monotonic() - last_saved_ts) >= 10.0
+                    ):
+                        self._save_current_progress(
+                            force=False,
+                            explicit_pos_sec=rel_s,
+                            preserve_further=not self._can_rewind_saved_progress(rel_s),
+                        )
                         last_saved_ts = time.monotonic()
                 except Exception:
                     pass
@@ -1286,6 +1448,112 @@ class PlaybackManager:
                     log_msg=f"שגיאה: {exc}",
                 )
             self._cleanup_resources(stop_tv=False)
+
+    def _recover_local_playback(
+        self,
+        session_id: int,
+        cancel_ev: threading.Event,
+        client: DLNAClient,
+        server: MediaServer,
+        recover_sec: float,
+        attempt_no: int,
+        max_attempts: int,
+        crash_status: str,
+        crash_pos: float,
+    ) -> bool:
+        """Seamlessly restart local-disk DLNA playback on Samsung Q80T after a transient ERROR_OCCURRED."""
+        with self._lock:
+            cast_meta = dict(self._active_cast_meta or {})
+            sub_tmpdir = self._sub_tmpdir
+            self._sub_version += 1
+            ver = self._sub_version
+
+        if not cast_meta or cancel_ev.is_set():
+            return False
+
+        recover_str = format_dlna_time(recover_sec)
+        self._update_state(
+            status="recovering",
+            log_msg=(
+                f"⚡ זוהתה הפסקה פתאומית בטלוויזיה ב-{format_dlna_time(crash_pos)} ({crash_status}) — "
+                f"משחזר ניגון אוטומטית מהכונן אל {recover_str} (ניסיון {attempt_no}/{max_attempts})..."
+            ),
+        )
+        self._seek_grace_until = time.monotonic() + 30.0
+        try:
+            dur_sec = float(cast_meta.get("duration_sec") or 0.0)
+            use_remux = bool(cast_meta.get("use_remux"))
+            orig_srt = cast_meta.get("original_srt_path")
+            sub_offset = float(cast_meta.get("subtitle_offset_sec") or 0.0)
+
+            try:
+                client.stop()
+            except Exception:
+                pass
+            time.sleep(0.8)
+            if cancel_ev.is_set():
+                return False
+
+            if use_remux and recover_sec >= 10.0:
+                if orig_srt and Path(orig_srt).is_file():
+                    out_dir = Path(sub_tmpdir.name) if sub_tmpdir else Path(orig_srt).parent
+                    shifted = apply_subtitle_timing(
+                        Path(orig_srt),
+                        out_dir / f"{Path(orig_srt).stem}_rec{ver}_{int(recover_sec)}.srt",
+                        base_start_sec=recover_sec,
+                        user_offset_sec=sub_offset,
+                    )
+                    server.set_subtitle_path(shifted)
+                server.set_base_start_sec(recover_sec)
+                with self._lock:
+                    if self._active_cast_meta is not None:
+                        self._active_cast_meta["base_start_sec"] = recover_sec
+                eff_dur = max(1.0, dur_sec - recover_sec) if dur_sec > 0 else 0.0
+            else:
+                eff_dur = dur_sec
+
+            client.set_av_transport_uri(
+                uri=cast_meta["dlna_url"],
+                title=cast_meta["display_title"],
+                subtitle_url=server.subtitle_url,
+                mime_type=cast_meta["mime_type"],
+                dlna_flags=cast_meta["dlna_flags"],
+                duration=format_dlna_time(eff_dur) if eff_dur > 0 else None,
+            )
+            time.sleep(0.9)
+            if cancel_ev.is_set():
+                return False
+            client.play()
+
+            if (not use_remux) and recover_sec >= 10.0:
+                wait_dl = time.monotonic() + 12.0
+                while time.monotonic() < wait_dl and not cancel_ev.is_set():
+                    try:
+                        ti = client.get_transport_info()
+                        if ti.get("CurrentTransportState") == "PLAYING":
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.4)
+                if cancel_ev.is_set():
+                    return False
+                client.seek(recover_str)
+
+            self._seek_grace_until = time.monotonic() + 25.0
+            self._update_state(
+                status="playing",
+                playback={
+                    "transport_state": "PLAYING",
+                    "transport_status": "OK",
+                    "rel_time": recover_str,
+                    "rel_time_sec": recover_sec,
+                },
+                log_msg=f"✅ הניגון מהכונן שוחזר אוטומטית ב-{recover_str}!",
+            )
+            return True
+        except Exception as rec_exc:
+            logger.warning("[s=%s] Auto-recovery #%d failed: %s", session_id, attempt_no, rec_exc)
+            return False
 
     # --- Remote Controls ---
 
@@ -1325,7 +1593,9 @@ class PlaybackManager:
     def remote_pause(self) -> Dict[str, Any]:
         client = self._require_dlna()
         client.pause()
-        self._save_current_progress(force=False)
+        with self._lock:
+            cur_sec = float(self._state["playback"].get("rel_time_sec") or 0.0)
+        self._save_current_progress(force=False, preserve_further=not self._can_rewind_saved_progress(cur_sec))
         self._update_state(status="paused", playback={"transport_state": "PAUSED_PLAYBACK"}, log_msg="⏸ השהיה")
         return self.get_state()
 
@@ -1415,11 +1685,19 @@ class PlaybackManager:
             self._seek_grace_until = time.monotonic() + 20.0
             client.seek(target_str)
 
+        with self._lock:
+            self._manual_seek_happened = True
+            if target_sec < 1.0:
+                self._explicit_restart = True
         self._update_state(
             status="playing",
             playback={"rel_time": target_str, "rel_time_sec": target_sec},
-            log_msg=f"קפיצה ל-{target_str} הושלמה",
+            log_msg="↺ קפיצה להתחלה (0:00:00) הושלמה" if target_sec < 1.0 else f"קפיצה ל-{target_str} הושלמה",
         )
+        if target_sec >= 15.0:
+            self._save_current_progress(force=False, explicit_pos_sec=target_sec, preserve_further=False)
+        elif target_sec < 1.0:
+            self._save_current_progress(force=True, explicit_pos_sec=0.0, preserve_further=False)
         return self.get_state()
 
     def _reload_tv_with_subtitle(
@@ -1714,7 +1992,9 @@ class PlaybackManager:
         }
 
     def stop(self, notify_idle: bool = True) -> Dict[str, Any]:
-        self._save_current_progress(force=False)
+        with self._lock:
+            cur_sec = float(self._state["playback"].get("rel_time_sec") or 0.0)
+        self._save_current_progress(force=False, preserve_further=not self._can_rewind_saved_progress(cur_sec))
         with self._lock:
             self._cancel_event.set()
         self._cleanup_resources(stop_tv=True)

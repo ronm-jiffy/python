@@ -22,6 +22,7 @@ from dlna_client import DLNAClient, discover_ssdp, fetch_control_url
 from media_probe import PlaybackDecision, decide_playback, probe_media
 from media_search import (
     MediaTitle,
+    fetch_all_torrent_streams,
     fetch_prowlarr_streams,
     fetch_torrentio_streams,
     get_title_metadata,
@@ -112,11 +113,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         flush=True,
     )
 
-    # 2. Fetch Torrents (Torrentio + optional Prowlarr)
+    # 2. Fetch Torrents (Torrentio + TorrentsDB in parallel + optional Prowlarr)
     candidates: List[TorrentCandidate] = []
     try:
         candidates.extend(
-            fetch_torrentio_streams(
+            fetch_all_torrent_streams(
                 chosen.imdb_id,
                 media_type=args.media_type,
                 season=args.season,
@@ -124,7 +125,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
         )
     except Exception as exc:
-        print(f"[SEARCH] Warning: Torrentio lookup failed: {exc}", flush=True)
+        print(f"[SEARCH] Warning: Torrent lookup failed: {exc}", flush=True)
 
     if cfg.prowlarr_url and cfg.prowlarr_api_key:
         try:

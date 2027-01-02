@@ -7,6 +7,8 @@ renders crisp native subtitles via DLNA `CaptionInfoEx` without burning PGS.
 from __future__ import annotations
 
 import array
+from concurrent.futures import ThreadPoolExecutor
+import io
 import json
 import math
 import os
@@ -14,6 +16,7 @@ import re
 import subprocess
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -21,6 +24,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 OPENSUBTITLES_V3_BASE = "https://opensubtitles-v3.strem.io"
 OPENSUBTITLES_API_BASE = "https://api.opensubtitles.com/api/v1"
+WIZDOM_BASE = "https://wizdom.xyz"
 DEFAULT_USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) smart-media/1.0"
 
 _RE_SRT_TIMECODE = re.compile(r"\d{2}:\d{2}:\d{2}[,.]\d{3}\s*-->\s*\d{2}:\d{2}:\d{2}[,.]\d{3}")
@@ -459,7 +463,127 @@ def _score_subtitle_match(
     elif candidate.fps >= 24.9:
         score -= 2.0
 
+    # Slight priority boost for Wizdom curated Israeli Hebrew translations
+    if candidate.source == "wizdom" and candidate.lang == "heb":
+        score += 3.5
+
     return round(score, 2)
+
+
+def fetch_wizdom_subtitles(
+    imdb_id: str,
+    media_type: str = "movie",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    release_hint: str = "",
+    base_url: str = WIZDOM_BASE,
+    timeout: float = 8.0,
+) -> List[SubtitleCandidate]:
+    """Fetch curated Israeli Hebrew subtitles from Wizdom (wizdom.xyz) by IMDb ID."""
+    params: Dict[str, str] = {"action": "by_id", "imdb": imdb_id.strip()}
+    if media_type == "series" and season is not None and episode is not None:
+        params["season"] = str(int(season))
+        params["episode"] = str(int(episode))
+
+    url = f"{base_url.rstrip('/')}/api/search?{urllib.parse.urlencode(params)}"
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": DEFAULT_USER_AGENT, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8", errors="replace"))
+
+    if not isinstance(data, list):
+        return []
+
+    candidates: List[SubtitleCandidate] = []
+    seen_ids: set[str] = set()
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        if not raw_id:
+            continue
+        sid = str(raw_id).strip()
+        if not sid or sid in seen_ids:
+            continue
+        seen_ids.add(sid)
+        rel_name = str(item.get("versioname") or item.get("version") or f"Wizdom #{sid}").strip()
+        cand = SubtitleCandidate(
+            sub_id=f"wizdom_{sid}",
+            lang="heb",
+            url=f"{base_url.rstrip('/')}/api/files/sub/{sid}",
+            source="wizdom",
+            release_name=rel_name,
+            fps=0.0,
+        )
+        cand.score = _score_subtitle_match(cand, release_hint=release_hint)
+        candidates.append(cand)
+
+    candidates.sort(key=lambda c: c.score, reverse=True)
+    return candidates
+
+
+def fetch_all_subtitles(
+    imdb_id: str,
+    media_type: str = "movie",
+    season: Optional[int] = None,
+    episode: Optional[int] = None,
+    release_hint: str = "",
+    languages: tuple[str, ...] = ("heb", "eng"),
+    timeout: float = 10.0,
+) -> List[SubtitleCandidate]:
+    """Query Wizdom (Hebrew) + OpenSubtitles v3 in parallel and merge by language & match score."""
+    want_heb = any(l.lower() in ("heb", "he", "hebrew") for l in languages)
+    results: List[SubtitleCandidate] = []
+
+    def _run_wizdom() -> List[SubtitleCandidate]:
+        if not want_heb:
+            return []
+        try:
+            return fetch_wizdom_subtitles(
+                imdb_id=imdb_id,
+                media_type=media_type,
+                season=season,
+                episode=episode,
+                release_hint=release_hint,
+                timeout=min(timeout, 8.0),
+            )
+        except Exception:
+            return []
+
+    def _run_osv3() -> List[SubtitleCandidate]:
+        try:
+            return fetch_opensubtitles_v3(
+                imdb_id=imdb_id,
+                media_type=media_type,
+                season=season,
+                episode=episode,
+                release_hint=release_hint,
+                timeout=timeout,
+                languages=languages,
+            )
+        except Exception:
+            return []
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_wiz = pool.submit(_run_wizdom)
+        f_os = pool.submit(_run_osv3)
+        results.extend(f_wiz.result())
+        results.extend(f_os.result())
+
+    # Deduplicate by URL and sort Hebrew first, then score descending
+    deduped: List[SubtitleCandidate] = []
+    seen_urls: set[str] = set()
+    for c in results:
+        if c.url in seen_urls:
+            continue
+        seen_urls.add(c.url)
+        deduped.append(c)
+
+    lang_order = {("heb" if l.lower() in ("heb", "he", "hebrew") else "eng"): idx for idx, l in enumerate(languages)}
+    deduped.sort(key=lambda c: (lang_order.get(c.lang, 99), -c.score))
+    return deduped
 
 
 def fetch_opensubtitles_v3(
@@ -599,6 +723,17 @@ def download_subtitle(
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         raw = resp.read()
 
+    # Unpack ZIP archive automatically (e.g., Wizdom returns .zip containing .srt)
+    if len(raw) >= 4 and raw[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            srt_names = [
+                n for n in zf.namelist()
+                if n.lower().endswith(".srt") and not n.startswith("__MACOSX/")
+            ]
+            if not srt_names:
+                raise ValueError(f"ZIP archive for subtitle ({candidate.sub_id}) contains no .srt file.")
+            raw = zf.read(srt_names[0])
+
     text = decode_hebrew_srt_bytes(raw)
     if not is_valid_srt(text):
         raise ValueError(f"Downloaded subtitle ({candidate.sub_id}) is not valid SRT.")
@@ -622,18 +757,19 @@ def fetch_and_download_hebrew_subtitle(
     release_hint: str = "",
     filename_stem: Optional[str] = None,
     api_key: Optional[str] = None,
-    max_attempts: int = 3,
+    max_attempts: int = 4,
 ) -> Optional[Path]:
-    """Find best Hebrew subtitle for an IMDb title and save clean UTF-8 `.srt`."""
+    """Find best Hebrew subtitle (Wizdom + OpenSubtitles v3 in parallel) and save clean UTF-8 `.srt`."""
     candidates: List[SubtitleCandidate] = []
     try:
         candidates.extend(
-            fetch_opensubtitles_v3(
+            fetch_all_subtitles(
                 imdb_id=imdb_id,
                 media_type=media_type,
                 season=season,
                 episode=episode,
                 release_hint=release_hint,
+                languages=("heb",),
             )
         )
     except Exception:

@@ -41,9 +41,11 @@ from history_store import HistoryStore, extract_release_group
 from local_media import LocalMediaIndex
 from media_search import (
     build_series_episode_catalog,
+    fetch_all_torrent_streams,
     fetch_cinemeta_raw_meta,
     fetch_prowlarr_streams,
     fetch_torrentio_streams,
+    fetch_torrentsdb_streams,
     format_release_date,
     get_title_metadata,
     resolve_series_episode_status,
@@ -52,7 +54,7 @@ from media_search import (
 from playback_manager import PlaybackManager
 from quality_scorer import TorrentCandidate, rank_candidates, score_candidate
 from recommendations import build_home_recommendations
-from subtitles import fetch_opensubtitles_v3
+from subtitles import fetch_all_subtitles, fetch_opensubtitles_v3
 from tv_control import get_tv_info, power_off_tv, soft_reboot_tv, wake_on_lan
 
 mcp_logger = get_logger("mcp")
@@ -681,8 +683,15 @@ class SmartMediaMCP:
                 "web_ui_url": f"http://{self.cfg.advertised_host}:8088",
             }
 
-        # Fetch and score torrents
-        candidates = fetch_torrentio_streams(imdb_id, media_type=media_type, season=season, episode=episode)
+        # Fetch and score torrents (Torrentio + TorrentsDB in parallel)
+        candidates = fetch_all_torrent_streams(
+            imdb_id,
+            media_type=media_type,
+            season=season,
+            episode=episode,
+            primary_fn=fetch_torrentio_streams,
+            backup_fn=fetch_torrentsdb_streams,
+        )
         if self.cfg.prowlarr_url and self.cfg.prowlarr_api_key and title_name:
             try:
                 candidates.extend(
@@ -876,16 +885,16 @@ class SmartMediaMCP:
     def _tool_control_tv_playback(self, args: Dict[str, Any]) -> Dict[str, Any]:
         action = str(args.get("action") or "").lower()
         if action == "play":
-            st = self.pm.resume()
+            st = self.pm.remote_play()
         elif action == "pause":
-            st = self.pm.pause()
+            st = self.pm.remote_pause()
         elif action == "stop":
             st = self.pm.stop(notify_idle=True)
         elif action == "seek":
             if args.get("seconds") is not None:
-                st = self.pm.seek(target_sec=float(args["seconds"]))
+                st = self.pm.remote_seek(seconds=float(args["seconds"]))
             elif args.get("delta") is not None:
-                st = self.pm.seek(delta_sec=float(args["delta"]))
+                st = self.pm.remote_seek(delta=float(args["delta"]))
             else:
                 raise ValueError("For action='seek', provide either 'seconds' or 'delta'.")
         else:
@@ -921,7 +930,7 @@ class SmartMediaMCP:
             new_st = self.pm.switch_subtitle(subtitle_mode="none")
             return {"ok": True, "language": "none", "subtitle": new_st.get("subtitle")}
 
-        subs = fetch_opensubtitles_v3(
+        subs = fetch_all_subtitles(
             imdb_id=imdb_id,
             media_type=str(st.get("media_type") or "movie"),
             season=st.get("season"),
@@ -1063,7 +1072,14 @@ class SmartMediaMCP:
                     "message": "Already exists locally on disk (validated Q80T-compatible).",
                 }
 
-        candidates = fetch_torrentio_streams(imdb_id, media_type=media_type, season=season, episode=episode)
+        candidates = fetch_all_torrent_streams(
+            imdb_id,
+            media_type=media_type,
+            season=season,
+            episode=episode,
+            primary_fn=fetch_torrentio_streams,
+            backup_fn=fetch_torrentsdb_streams,
+        )
         scored = rank_candidates(candidates, runtime_minutes=runtime_minutes, require_seeders=True, include_blocked=False)
         if resolution in ("2160p", "1080p"):
             scored = [s for s in scored if s.tags.resolution == resolution]
