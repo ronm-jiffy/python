@@ -13,8 +13,8 @@ export const DEFAULT_SPOTIFY_TV_APP_ID = "3201606009684";
 const SPOTIFY_TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token";
 const SPOTIFY_API_BASE = "https://api.spotify.com/v1";
 
-let cachedAccessToken = null;
-let cachedAccessTokenExpiresAt = 0;
+// Per-account in-memory access token cache: accountKey -> { accessToken, expiresAt }
+const accessTokenCache = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -28,71 +28,150 @@ export function getSpotifyTokenFilePath() {
   return path.resolve("secrets/spotify-oauth-token.json");
 }
 
-function readTokenFile() {
-  const filePath = getSpotifyTokenFilePath();
-  if (!fs.existsSync(filePath)) return null;
+export function getSpotifyAccountsFilePath() {
+  const configured = (process.env.SPOTIFY_ACCOUNTS_FILE || "").trim();
+  if (configured) return configured;
+  const appPath = "/app/secrets/spotify-accounts.json";
+  if (fs.existsSync(appPath)) return appPath;
+  const tokenDir = path.dirname(getSpotifyTokenFilePath());
+  return path.join(tokenDir, "spotify-accounts.json");
+}
+
+function readJsonFileSafe(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return null;
   try {
     const data = JSON.parse(fs.readFileSync(filePath, "utf8"));
     return data && typeof data === "object" ? data : null;
   } catch (err) {
-    console.warn("[Spotify] Failed to parse token file:", err.message);
+    console.warn(`[Spotify] Failed to parse ${filePath}:`, err.message);
     return null;
   }
 }
 
-export function getSpotifyCredentials() {
-  const fileData = readTokenFile() || {};
-  const clientId = (
-    process.env.SPOTIFY_CLIENT_ID ||
-    fileData.client_id ||
-    ""
+function normalizeAccountRecord(raw, fallbackIdx = 1) {
+  if (!raw || typeof raw !== "object") return null;
+  const clientId = String(raw.client_id || raw.clientId || process.env.SPOTIFY_CLIENT_ID || "").trim();
+  const clientSecret = String(
+    raw.client_secret || raw.clientSecret || process.env.SPOTIFY_CLIENT_SECRET || ""
   ).trim();
-  const clientSecret = (
-    process.env.SPOTIFY_CLIENT_SECRET ||
-    fileData.client_secret ||
-    ""
-  ).trim();
-  const refreshToken = (
-    process.env.SPOTIFY_REFRESH_TOKEN ||
-    fileData.refresh_token ||
-    ""
-  ).trim();
+  const refreshToken = String(raw.refresh_token || raw.refreshToken || "").trim();
+  if (!clientId || !clientSecret || !refreshToken) return null;
 
+  const id = String(raw.id || raw.user_id || `account-${fallbackIdx}`).trim();
+  const displayName = String(raw.displayName || raw.display_name || raw.label || id).trim();
   return {
+    id,
+    displayName,
     clientId,
     clientSecret,
     refreshToken,
+    source: raw.source || "file",
+  };
+}
+
+/**
+ * Loads all configured Spotify accounts (Duo / Family support).
+ * Reads from:
+ *   1. secrets/spotify-accounts.json (multi-account array)
+ *   2. secrets/spotify-oauth-token.json (legacy single-account file)
+ *   3. Environment variables SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET / SPOTIFY_REFRESH_TOKEN
+ * Deduplicates by refreshToken and Spotify user id.
+ */
+export function getSpotifyAccounts() {
+  const accounts = [];
+  const seenRefreshTokens = new Set();
+  const seenIds = new Set();
+
+  const pushAccount = (raw, source) => {
+    const norm = normalizeAccountRecord({ ...raw, source }, accounts.length + 1);
+    if (!norm) return;
+    if (seenRefreshTokens.has(norm.refreshToken)) return;
+    if (norm.id && !norm.id.startsWith("account-") && seenIds.has(norm.id)) return;
+    seenRefreshTokens.add(norm.refreshToken);
+    if (norm.id && !norm.id.startsWith("account-")) seenIds.add(norm.id);
+    accounts.push(norm);
+  };
+
+  // 1. Multi-account file
+  const multiFile = readJsonFileSafe(getSpotifyAccountsFilePath());
+  if (multiFile) {
+    const list = Array.isArray(multiFile)
+      ? multiFile
+      : Array.isArray(multiFile.accounts)
+        ? multiFile.accounts
+        : [];
+    for (const entry of list) {
+      pushAccount(entry, "accounts-file");
+    }
+  }
+
+  // 2. Legacy single-account token file
+  const singleFile = readJsonFileSafe(getSpotifyTokenFilePath());
+  if (singleFile) {
+    pushAccount(singleFile, "token-file");
+  }
+
+  // 3. Env vars fallback
+  const envRefresh = (process.env.SPOTIFY_REFRESH_TOKEN || "").trim();
+  if (envRefresh) {
+    pushAccount(
+      {
+        id: (process.env.SPOTIFY_ACCOUNT_ID || "env-default").trim(),
+        displayName: (process.env.SPOTIFY_ACCOUNT_NAME || "Default").trim(),
+        client_id: process.env.SPOTIFY_CLIENT_ID,
+        client_secret: process.env.SPOTIFY_CLIENT_SECRET,
+        refresh_token: envRefresh,
+      },
+      "env"
+    );
+  }
+
+  return accounts;
+}
+
+export function getSpotifyCredentials() {
+  const accounts = getSpotifyAccounts();
+  const first = accounts[0];
+  return {
+    clientId: first?.clientId || (process.env.SPOTIFY_CLIENT_ID || "").trim(),
+    clientSecret: first?.clientSecret || (process.env.SPOTIFY_CLIENT_SECRET || "").trim(),
+    refreshToken: first?.refreshToken || (process.env.SPOTIFY_REFRESH_TOKEN || "").trim(),
     tokenFile: getSpotifyTokenFilePath(),
+    accountsFile: getSpotifyAccountsFilePath(),
+    accountCount: accounts.length,
   };
 }
 
 export function isSpotifyConfigured() {
-  const { clientId, clientSecret, refreshToken } = getSpotifyCredentials();
-  return Boolean(clientId && clientSecret && refreshToken);
+  return getSpotifyAccounts().length > 0;
 }
 
 export function resetSpotifyTokenCache() {
-  cachedAccessToken = null;
-  cachedAccessTokenExpiresAt = 0;
+  accessTokenCache.clear();
 }
 
-async function getAccessToken({ forceRefresh = false } = {}) {
-  const now = Date.now();
-  if (!forceRefresh && cachedAccessToken && now < cachedAccessTokenExpiresAt - 30_000) {
-    return cachedAccessToken;
-  }
+function getAccountCacheKey(account) {
+  return `${account.id}:${account.refreshToken.slice(0, 12)}`;
+}
 
-  const { clientId, clientSecret, refreshToken, tokenFile } = getSpotifyCredentials();
-  if (!clientId || !clientSecret || !refreshToken) {
+async function getAccessTokenForAccount(account, { forceRefresh = false } = {}) {
+  if (!account) {
     throw new Error(
-      "ספוטיפיי עדיין לא מחובר. יש להריץ את סקריפט ההגדרה החד-פעמי scripts/spotify-oauth-setup.js או להגדיר SPOTIFY_CLIENT_ID, SPOTIFY_CLIENT_SECRET ו-SPOTIFY_REFRESH_TOKEN."
+      "ספוטיפיי עדיין לא מחובר. יש להריץ את סקריפט ההגדרה scripts/spotify-oauth-setup.js."
     );
   }
 
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
+  const key = getAccountCacheKey(account);
+  const cached = accessTokenCache.get(key);
+  const now = Date.now();
+  if (!forceRefresh && cached && now < cached.expiresAt - 30_000) {
+    return cached.accessToken;
+  }
+
+  const basicAuth = Buffer.from(`${account.clientId}:${account.clientSecret}`).toString("base64");
   const body = new URLSearchParams({
     grant_type: "refresh_token",
-    refresh_token: refreshToken,
+    refresh_token: account.refreshToken,
   });
 
   const res = await fetch(SPOTIFY_TOKEN_ENDPOINT, {
@@ -108,40 +187,35 @@ async function getAccessToken({ forceRefresh = false } = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.access_token) {
     throw new Error(
-      `Spotify OAuth token refresh failed (${res.status}): ${
+      `Spotify OAuth token refresh failed for ${account.displayName} (${res.status}): ${
         data.error_description || data.error || "unknown error"
       }`
     );
   }
 
-  cachedAccessToken = data.access_token;
-  cachedAccessTokenExpiresAt = Date.now() + Number(data.expires_in || 3600) * 1000;
+  accessTokenCache.set(key, {
+    accessToken: data.access_token,
+    expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
+  });
 
-  // Persist rotated refresh_token if Spotify issued a new one and file is writable
-  if (data.refresh_token && data.refresh_token !== refreshToken) {
-    try {
-      const existing = readTokenFile() || {};
-      const updated = {
-        ...existing,
-        client_id: clientId,
-        client_secret: clientSecret,
-        refresh_token: data.refresh_token,
-        updated_at: new Date().toISOString(),
-      };
-      fs.writeFileSync(tokenFile, JSON.stringify(updated, null, 2), "utf8");
-    } catch {
-      // Ignore if mounted read-only inside Docker
-    }
-  }
-
-  return cachedAccessToken;
+  return data.access_token;
 }
 
-async function spotifyFetch(endpoint, { method = "GET", body = null, timeoutMs = 12000 } = {}) {
+async function spotifyFetch(
+  endpoint,
+  { method = "GET", body = null, timeoutMs = 12000, account = null } = {}
+) {
+  const targetAccount = account || getSpotifyAccounts()[0];
+  if (!targetAccount) {
+    throw new Error(
+      "ספוטיפיי עדיין לא מחובר. יש להריץ את סקריפט ההגדרה scripts/spotify-oauth-setup.js."
+    );
+  }
+
   const url = endpoint.startsWith("http") ? endpoint : `${SPOTIFY_API_BASE}${endpoint}`;
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const token = await getAccessToken({ forceRefresh: attempt > 0 });
+    const token = await getAccessTokenForAccount(targetAccount, { forceRefresh: attempt > 0 });
     const headers = {
       Authorization: `Bearer ${token}`,
       Accept: "application/json",
@@ -158,7 +232,7 @@ async function spotifyFetch(endpoint, { method = "GET", body = null, timeoutMs =
 
     const res = await fetch(url, options);
     if (res.status === 401 && attempt === 0) {
-      resetSpotifyTokenCache();
+      accessTokenCache.delete(getAccountCacheKey(targetAccount));
       continue;
     }
 
@@ -188,7 +262,7 @@ async function spotifyFetch(endpoint, { method = "GET", body = null, timeoutMs =
     return { ok: true, status: res.status, data };
   }
 
-  throw new Error("Spotify API authentication failed.");
+  throw new Error(`Spotify API authentication failed for ${targetAccount.displayName}.`);
 }
 
 // ---------------------------------------------------------------------------
@@ -224,7 +298,12 @@ async function checkTvHttpOnline(tvIp, timeoutMs = 2500) {
       method: "GET",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    return res.ok;
+    if (!res.ok) return false;
+    const data = await res.json().catch(() => null);
+    const powerState = String(data?.device?.PowerState || "").toLowerCase();
+    // Samsung QLED Instant-On standby still responds on port 8001 with PowerState="standby"
+    if (powerState === "standby") return false;
+    return true;
   } catch {
     return false;
   }
@@ -246,7 +325,7 @@ export async function ensureTvAwake({ maxWaitMs = 22000 } = {}) {
     }
   }
 
-  const alreadyOnline = target.online || (await checkTvHttpOnline(target.ip));
+  const alreadyOnline = await checkTvHttpOnline(target.ip);
   if (alreadyOnline) {
     return { ...target, online: true, woken: false };
   }
@@ -261,7 +340,6 @@ export async function ensureTvAwake({ maxWaitMs = 22000 } = {}) {
   const deadline = Date.now() + maxWaitMs;
   while (Date.now() < deadline) {
     if (await checkTvHttpOnline(target.ip, 2500)) {
-      // Small grace period for Tizen network/app services to finish booting
       await sleep(2000);
       return { ...target, online: true, woken: true };
     }
@@ -306,11 +384,11 @@ export async function launchSpotifyAppOnTv(tvIp, appId = null) {
 }
 
 // ---------------------------------------------------------------------------
-// Spotify Connect Device Matching & Search
+// Spotify Connect Multi-Account Device Discovery & Search
 // ---------------------------------------------------------------------------
 
-export async function listSpotifyDevices() {
-  const { data } = await spotifyFetch("/me/player/devices");
+export async function listSpotifyDevices(account = null) {
+  const { data } = await spotifyFetch("/me/player/devices", { account });
   return Array.isArray(data?.devices) ? data.devices : [];
 }
 
@@ -353,24 +431,111 @@ export function pickTvSpotifyDevice(devices = [], preferredName = "") {
   return namedTv || null;
 }
 
-export async function waitForTvSpotifyDevice(
+/**
+ * Inspects all configured Spotify accounts in parallel to see who is currently
+ * playing or connected to the TV.
+ */
+async function inspectAllAccounts(preferredTvName = "") {
+  const accounts = getSpotifyAccounts();
+  const snapshots = await Promise.all(
+    accounts.map(async (account) => {
+      const [playerRes, devices] = await Promise.all([
+        spotifyFetch("/me/player", { account }).catch(() => ({ data: null })),
+        listSpotifyDevices(account).catch(() => []),
+      ]);
+      const player = playerRes?.data || null;
+      const tvDevice = pickTvSpotifyDevice(devices, preferredTvName);
+      const activeDevice = devices.find((d) => d.is_active) || player?.device || null;
+      const isPlayingOnTv = Boolean(
+        player?.is_playing &&
+          player?.device &&
+          (pickTvSpotifyDevice([player.device], preferredTvName) !== null)
+      );
+      return {
+        account,
+        player,
+        devices,
+        tvDevice,
+        activeDevice,
+        isPlaying: Boolean(player?.is_playing),
+        isPlayingOnTv,
+      };
+    })
+  );
+  return snapshots;
+}
+
+/**
+ * Picks the best account snapshot for controlling playback:
+ *   1. Account actively playing on the TV
+ *   2. Account with TV currently visible in Spotify Connect (preferring active)
+ *   3. Account actively playing on any device
+ *   4. Account with any active device
+ *   5. First configured account
+ */
+export function selectBestAccountSnapshot(snapshots = []) {
+  if (!Array.isArray(snapshots) || snapshots.length === 0) return null;
+
+  const playingTv = snapshots.find((s) => s.isPlayingOnTv);
+  if (playingTv) return playingTv;
+
+  const activeTv = snapshots.find((s) => s.tvDevice && s.tvDevice.is_active && !s.tvDevice.is_restricted);
+  if (activeTv) return activeTv;
+
+  const visibleTv = snapshots.find((s) => s.tvDevice && !s.tvDevice.is_restricted);
+  if (visibleTv) return visibleTv;
+
+  const playingAny = snapshots.find((s) => s.isPlaying);
+  if (playingAny) return playingAny;
+
+  const anyActive = snapshots.find((s) => s.activeDevice);
+  if (anyActive) return anyActive;
+
+  return snapshots[0];
+}
+
+export async function waitForTvSpotifyDeviceAcrossAccounts(
   preferredName = "",
   { maxWaitMs = 20000, pollIntervalMs = 1500 } = {}
 ) {
+  const accounts = getSpotifyAccounts();
   const deadline = Date.now() + maxWaitMs;
-  let lastDevices = [];
+  let lastAllDevices = [];
 
   while (Date.now() <= deadline) {
-    lastDevices = await listSpotifyDevices();
-    const match = pickTvSpotifyDevice(lastDevices, preferredName);
-    if (match && !match.is_restricted) {
-      return { found: true, device: match, allDevices: lastDevices };
+    const perAccount = await Promise.all(
+      accounts.map(async (account) => {
+        const devices = await listSpotifyDevices(account).catch(() => []);
+        const tvDevice = pickTvSpotifyDevice(devices, preferredName);
+        return { account, devices, tvDevice };
+      })
+    );
+
+    lastAllDevices = perAccount.flatMap((p) =>
+      p.devices.map((d) => ({ ...d, _accountName: p.account.displayName }))
+    );
+
+    // Prefer an account where the TV is already active, else any account that sees the TV
+    const activeMatch = perAccount.find(
+      (p) => p.tvDevice && p.tvDevice.is_active && !p.tvDevice.is_restricted
+    );
+    const anyMatch =
+      activeMatch || perAccount.find((p) => p.tvDevice && !p.tvDevice.is_restricted);
+
+    if (anyMatch) {
+      return {
+        found: true,
+        account: anyMatch.account,
+        device: anyMatch.tvDevice,
+        allDevices: lastAllDevices,
+      };
     }
+
     if (Date.now() + pollIntervalMs > deadline) break;
     await sleep(pollIntervalMs);
   }
 
-  return { found: false, device: null, allDevices: lastDevices };
+  return { found: false, account: null, device: null, allDevices: lastAllDevices };
 }
 
 function formatTrackItem(item) {
@@ -424,7 +589,7 @@ function formatSearchItem(item, type) {
   return null;
 }
 
-export async function searchSpotify({ query, type = "track", limit = 5 } = {}) {
+export async function searchSpotify({ query, type = "track", limit = 5, account = null } = {}) {
   const q = String(query || "").trim();
   if (!q) {
     return { ok: false, error: "יש לציין שם שיר, אמן, אלבום או פלייליסט לחיפוש." };
@@ -443,7 +608,7 @@ export async function searchSpotify({ query, type = "track", limit = 5 } = {}) {
     market: "from_token",
   });
 
-  const { data } = await spotifyFetch(`/search?${params.toString()}`);
+  const { data } = await spotifyFetch(`/search?${params.toString()}`, { account });
   const bucketKey = `${cleanType}s`;
   const rawItems = (data?.[bucketKey]?.items || []).filter(Boolean);
   const results = rawItems.map((it) => formatSearchItem(it, cleanType)).filter(Boolean);
@@ -458,7 +623,7 @@ export async function searchSpotify({ query, type = "track", limit = 5 } = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// High-Level All-in-One: Wake TV -> Open Spotify -> Play Song/Context on TV
+// High-Level All-in-One: Wake TV -> Open Spotify -> Auto-detect Duo Account -> Play
 // ---------------------------------------------------------------------------
 
 export async function playSpotifyOnTv({
@@ -469,7 +634,8 @@ export async function playSpotifyOnTv({
   shuffle = null,
   wakeTv = true,
 } = {}) {
-  if (!isSpotifyConfigured()) {
+  const accounts = getSpotifyAccounts();
+  if (accounts.length === 0) {
     return {
       ok: false,
       error:
@@ -489,7 +655,7 @@ export async function playSpotifyOnTv({
         ok: true,
         results: [{ type: cleanUri.split(":")[1] || "track", uri: cleanUri, name: cleanUri }],
       })
-    : searchSpotify({ query: cleanQuery, type, limit: 5 });
+    : searchSpotify({ query: cleanQuery, type, limit: 5, account: accounts[0] });
 
   const tvPrepPromise = (async () => {
     const tv = wakeTv ? await ensureTvAwake() : await resolveTvTarget();
@@ -518,27 +684,33 @@ export async function playSpotifyOnTv({
 
   const selected = searchRes.results[0];
 
-  // Wait for the TV to appear in Spotify Connect devices
+  // Wait for the TV to appear in Spotify Connect across ALL configured accounts (Duo support)
   const waitMs = appResult.launched || tv.woken ? 22000 : 8000;
-  const { found, device, allDevices } = await waitForTvSpotifyDevice(tv.name, {
-    maxWaitMs: waitMs,
-    pollIntervalMs: 1500,
-  });
+  const { found, account, device, allDevices } = await waitForTvSpotifyDeviceAcrossAccounts(
+    tv.name,
+    {
+      maxWaitMs: waitMs,
+      pollIntervalMs: 1500,
+    }
+  );
 
-  if (!found || !device) {
+  if (!found || !device || !account) {
+    const accountNames = accounts.map((a) => a.displayName).join(", ");
     return {
       ok: false,
       error: tv.online
-        ? "הטלוויזיה דולקת ואפליקציית ספוטיפיי הופעלה, אך הטלוויזיה עדיין לא הופיעה כמכשיר Spotify Connect. ודא שמחוברים לאותו חשבון Spotify Premium בטלוויזיה."
+        ? `הטלוויזיה דולקת ואפליקציית ספוטיפיי הופעלה, אך הטלוויזיה לא הופיעה ב-Spotify Connect תחת אף אחד מהחשבונות המחוברים (${accountNames}). אם חשבון אחר במשפחה מחובר כרגע לטלוויזיה, חבר גם אותו דרך scripts/spotify-oauth-setup.js.`
         : "לא הצלחתי להעיר את הטלוויזיה (Wake-on-LAN) והטלוויזיה לא זמינה כרגע ב-Spotify Connect.",
       matchedTrack: selected,
       tvOnline: tv.online,
       tvWoken: Boolean(tv.woken),
       appLaunched: Boolean(appResult.launched),
+      checkedAccounts: accounts.map((a) => a.displayName),
       availableDevices: allDevices.map((d) => ({
         name: d.name,
         type: d.type,
         isActive: d.is_active,
+        account: d._accountName,
       })),
     };
   }
@@ -549,7 +721,7 @@ export async function playSpotifyOnTv({
     try {
       await spotifyFetch(
         `/me/player/volume?volume_percent=${vol}&device_id=${encodeURIComponent(device.id)}`,
-        { method: "PUT" }
+        { method: "PUT", account }
       );
     } catch (err) {
       console.warn("[Spotify] Volume set skipped:", err.message);
@@ -560,7 +732,7 @@ export async function playSpotifyOnTv({
     try {
       await spotifyFetch(
         `/me/player/shuffle?state=${shuffle}&device_id=${encodeURIComponent(device.id)}`,
-        { method: "PUT" }
+        { method: "PUT", account }
       );
     } catch (err) {
       console.warn("[Spotify] Shuffle set skipped:", err.message);
@@ -572,13 +744,13 @@ export async function playSpotifyOnTv({
       ? { uris: [selected.uri] }
       : { context_uri: selected.uri };
 
-  // Start playback on the TV (retry once if TV app is still initializing Spotify Connect)
+  // Start playback on the TV (retry if TV app is still initializing Spotify Connect)
   let lastPlayErr = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       await spotifyFetch(
         `/me/player/play?device_id=${encodeURIComponent(device.id)}`,
-        { method: "PUT", body: playBody }
+        { method: "PUT", body: playBody, account }
       );
       lastPlayErr = null;
       break;
@@ -602,8 +774,9 @@ export async function playSpotifyOnTv({
   if (lastPlayErr) {
     return {
       ok: false,
-      error: `הטלוויזיה זוהתה (${device.name}) אך הניגון נכשל: ${lastPlayErr.message}`,
+      error: `הטלוויזיה זוהתה (${device.name}) תחת ${account.displayName} אך הניגון נכשל: ${lastPlayErr.message}`,
       matchedTrack: selected,
+      account: { id: account.id, displayName: account.displayName },
       device: { id: device.id, name: device.name, type: device.type },
     };
   }
@@ -612,6 +785,7 @@ export async function playSpotifyOnTv({
     ok: true,
     tvWoken: Boolean(tv.woken),
     appLaunched: Boolean(appResult.launched),
+    account: { id: account.id, displayName: account.displayName },
     device: {
       id: device.id,
       name: device.name,
@@ -624,7 +798,7 @@ export async function playSpotifyOnTv({
 }
 
 // ---------------------------------------------------------------------------
-// Playback Controls & Live Status
+// Playback Controls & Live Status (Auto-detects active Duo account)
 // ---------------------------------------------------------------------------
 
 export async function controlSpotifyPlayback({
@@ -641,36 +815,75 @@ export async function controlSpotifyPlayback({
   }
 
   const act = String(action || "").trim().toLowerCase();
-  const devices = await listSpotifyDevices();
-  const activeDevice = devices.find((d) => d.is_active) || pickTvSpotifyDevice(devices);
-  const deviceParam = activeDevice ? `device_id=${encodeURIComponent(activeDevice.id)}` : "";
+  const snapshots = await inspectAllAccounts();
+  const chosen = selectBestAccountSnapshot(snapshots);
+  if (!chosen) {
+    return { ok: false, error: "לא נמצא חשבון ספוטיפיי זמין." };
+  }
+
+  const { account } = chosen;
+  const targetDevice = chosen.tvDevice || chosen.activeDevice;
+  const deviceParam = targetDevice ? `device_id=${encodeURIComponent(targetDevice.id)}` : "";
+
+  if (!targetDevice) {
+    const accountNames = snapshots.map((s) => s.account.displayName).join(", ");
+    return {
+      ok: false,
+      error: `אין כרגע מכשיר Spotify פעיל תחת החשבונות המחוברים (${accountNames}). אם הטלוויזיה מנגנת מחשבון אחר במשפחה, יש לחבר גם אותו לבוט.`,
+      checkedAccounts: snapshots.map((s) => s.account.displayName),
+    };
+  }
 
   if (act === "pause") {
     await spotifyFetch(`/me/player/pause${deviceParam ? `?${deviceParam}` : ""}`, {
       method: "PUT",
+      account,
     });
-    return { ok: true, action: "pause", device: activeDevice?.name || null };
+    return {
+      ok: true,
+      action: "pause",
+      account: account.displayName,
+      device: targetDevice.name,
+    };
   }
 
   if (act === "play" || act === "resume") {
     await spotifyFetch(`/me/player/play${deviceParam ? `?${deviceParam}` : ""}`, {
       method: "PUT",
+      account,
     });
-    return { ok: true, action: "play", device: activeDevice?.name || null };
+    return {
+      ok: true,
+      action: "play",
+      account: account.displayName,
+      device: targetDevice.name,
+    };
   }
 
   if (act === "next" || act === "skip") {
     await spotifyFetch(`/me/player/next${deviceParam ? `?${deviceParam}` : ""}`, {
       method: "POST",
+      account,
     });
-    return { ok: true, action: "next", device: activeDevice?.name || null };
+    return {
+      ok: true,
+      action: "next",
+      account: account.displayName,
+      device: targetDevice.name,
+    };
   }
 
   if (act === "previous" || act === "prev") {
     await spotifyFetch(`/me/player/previous${deviceParam ? `?${deviceParam}` : ""}`, {
       method: "POST",
+      account,
     });
-    return { ok: true, action: "previous", device: activeDevice?.name || null };
+    return {
+      ok: true,
+      action: "previous",
+      account: account.displayName,
+      device: targetDevice.name,
+    };
   }
 
   if (act === "volume") {
@@ -680,25 +893,37 @@ export async function controlSpotifyPlayback({
     const vol = Math.max(0, Math.min(100, Math.round(Number(volume))));
     await spotifyFetch(
       `/me/player/volume?volume_percent=${vol}${deviceParam ? `&${deviceParam}` : ""}`,
-      { method: "PUT" }
+      { method: "PUT", account }
     );
-    return { ok: true, action: "volume", volume: vol, device: activeDevice?.name || null };
+    return {
+      ok: true,
+      action: "volume",
+      volume: vol,
+      account: account.displayName,
+      device: targetDevice.name,
+    };
   }
 
   if (act === "shuffle_on" || act === "shuffle_off") {
     const state = act === "shuffle_on";
     await spotifyFetch(
       `/me/player/shuffle?state=${state}${deviceParam ? `&${deviceParam}` : ""}`,
-      { method: "PUT" }
+      { method: "PUT", account }
     );
-    return { ok: true, action: act, shuffle: state, device: activeDevice?.name || null };
+    return {
+      ok: true,
+      action: act,
+      shuffle: state,
+      account: account.displayName,
+      device: targetDevice.name,
+    };
   }
 
   if (act === "queue") {
     let uri = String(spotifyUri || "").trim();
     let queuedItem = null;
     if (!uri && query) {
-      const searchRes = await searchSpotify({ query, type: "track", limit: 1 });
+      const searchRes = await searchSpotify({ query, type: "track", limit: 1, account });
       if (!searchRes.ok || !searchRes.results?.length) {
         return { ok: false, error: `לא נמצא שיר בשם "${query}" להוספה לתור.` };
       }
@@ -710,13 +935,14 @@ export async function controlSpotifyPlayback({
     }
     await spotifyFetch(
       `/me/player/queue?uri=${encodeURIComponent(uri)}${deviceParam ? `&${deviceParam}` : ""}`,
-      { method: "POST" }
+      { method: "POST", account }
     );
     return {
       ok: true,
       action: "queue",
       queued: queuedItem || { uri },
-      device: activeDevice?.name || null,
+      account: account.displayName,
+      device: targetDevice.name,
     };
   }
 
@@ -735,17 +961,17 @@ export async function getSpotifyStatus() {
     };
   }
 
-  const [playerRes, devices] = await Promise.all([
-    spotifyFetch("/me/player").catch(() => ({ data: null })),
-    listSpotifyDevices().catch(() => []),
-  ]);
-
-  const player = playerRes?.data;
-  const item = player?.item;
+  const snapshots = await inspectAllAccounts();
+  const chosen = selectBestAccountSnapshot(snapshots);
+  const player = chosen?.player || null;
+  const item = player?.item || null;
 
   return {
     ok: true,
     configured: true,
+    account: chosen
+      ? { id: chosen.account.id, displayName: chosen.account.displayName }
+      : null,
     isPlaying: Boolean(player?.is_playing),
     shuffleState: Boolean(player?.shuffle_state),
     progressSec: player?.progress_ms ? Math.round(player.progress_ms / 1000) : 0,
@@ -756,14 +982,31 @@ export async function getSpotifyStatus() {
           type: player.device.type,
           volumePercent: player.device.volume_percent,
         }
-      : null,
+      : chosen?.tvDevice
+        ? {
+            id: chosen.tvDevice.id,
+            name: chosen.tvDevice.name,
+            type: chosen.tvDevice.type,
+            volumePercent: chosen.tvDevice.volume_percent,
+          }
+        : null,
     track: item ? formatTrackItem(item) : null,
-    devices: devices.map((d) => ({
-      id: d.id,
-      name: d.name,
-      type: d.type,
-      isActive: d.is_active,
-      volumePercent: d.volume_percent,
+    devices: snapshots.flatMap((s) =>
+      s.devices.map((d) => ({
+        id: d.id,
+        name: d.name,
+        type: d.type,
+        isActive: d.is_active,
+        volumePercent: d.volume_percent,
+        account: s.account.displayName,
+      }))
+    ),
+    accounts: snapshots.map((s) => ({
+      id: s.account.id,
+      displayName: s.account.displayName,
+      isPlaying: s.isPlaying,
+      activeDevice: s.activeDevice?.name || null,
+      tvVisible: Boolean(s.tvDevice),
     })),
   };
 }

@@ -1,12 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { selectToolsForContext } from "../src/gemini.js";
 import {
   controlSpotifyPlayback,
+  getSpotifyAccounts,
+  getSpotifyStatus,
   isSpotifyConfigured,
   pickTvSpotifyDevice,
   playSpotifyOnTv,
   resetSpotifyTokenCache,
+  selectBestAccountSnapshot,
 } from "../src/spotify.js";
 import { resetSmartMediaUrlCache } from "../src/smartMedia.js";
 
@@ -236,6 +242,177 @@ test("playSpotifyOnTv orchestrates TV wake, Tizen Spotify launch, search, and Sp
     globalThis.fetch = origFetch;
     resetSpotifyTokenCache();
     resetSmartMediaUrlCache();
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("multi-account Duo auto-detects which user is currently playing on the Samsung TV", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "spotify-duo-test-"));
+  const accountsFile = path.join(tmpDir, "spotify-accounts.json");
+  const missingLegacyFile = path.join(tmpDir, "nonexistent-legacy.json");
+
+  fs.writeFileSync(
+    accountsFile,
+    JSON.stringify({
+      type: "spotify_accounts",
+      accounts: [
+        {
+          id: "ron",
+          display_name: "Ron",
+          client_id: "cid",
+          client_secret: "csec",
+          refresh_token: "rt-ron",
+        },
+        {
+          id: "partner",
+          display_name: "Partner",
+          client_id: "cid",
+          client_secret: "csec",
+          refresh_token: "rt-partner",
+        },
+      ],
+    }),
+    "utf8"
+  );
+
+  const savedEnv = {
+    SPOTIFY_ACCOUNTS_FILE: process.env.SPOTIFY_ACCOUNTS_FILE,
+    SPOTIFY_OAUTH_TOKEN_FILE: process.env.SPOTIFY_OAUTH_TOKEN_FILE,
+    SPOTIFY_REFRESH_TOKEN: process.env.SPOTIFY_REFRESH_TOKEN,
+  };
+  const origFetch = globalThis.fetch;
+
+  process.env.SPOTIFY_ACCOUNTS_FILE = accountsFile;
+  process.env.SPOTIFY_OAUTH_TOKEN_FILE = missingLegacyFile;
+  delete process.env.SPOTIFY_REFRESH_TOKEN;
+  resetSpotifyTokenCache();
+
+  let queuedToken = null;
+  let queuedUrl = "";
+
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    const method = (opts.method || "GET").toUpperCase();
+    const auth = opts.headers?.Authorization || "";
+
+    if (u === "https://accounts.spotify.com/api/token") {
+      const bodyStr = String(opts.body || "");
+      const token = bodyStr.includes("rt-partner") ? "tok-partner" : "tok-ron";
+      return new Response(JSON.stringify({ access_token: token, expires_in: 3600 }), {
+        status: 200,
+      });
+    }
+
+    if (u === "https://api.spotify.com/v1/me/player/devices") {
+      if (auth === "Bearer tok-partner") {
+        return new Response(
+          JSON.stringify({
+            devices: [
+              {
+                id: "tv-q80",
+                name: "[TV] TV Samsung Q80",
+                type: "TV",
+                is_active: true,
+                is_restricted: false,
+                volume_percent: 55,
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ devices: [] }), { status: 200 });
+    }
+
+    if (u === "https://api.spotify.com/v1/me/player") {
+      if (auth === "Bearer tok-partner") {
+        return new Response(
+          JSON.stringify({
+            is_playing: true,
+            progress_ms: 42000,
+            device: {
+              id: "tv-q80",
+              name: "[TV] TV Samsung Q80",
+              type: "TV",
+              volume_percent: 55,
+            },
+            item: {
+              id: "now1",
+              name: "שיר מתנגן",
+              artists: [{ name: "אמן כלשהו" }],
+              album: { name: "אלבום" },
+              duration_ms: 200000,
+              uri: "spotify:track:now1",
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(null, { status: 204 });
+    }
+
+    if (u.startsWith("https://api.spotify.com/v1/search")) {
+      return new Response(
+        JSON.stringify({
+          tracks: {
+            items: [
+              {
+                id: "peled1",
+                name: "מה אני נראה לך",
+                artists: [{ name: "Peled" }],
+                album: { name: "סבבה 5" },
+                duration_ms: 195000,
+                uri: "spotify:track:peled1",
+              },
+            ],
+          },
+        }),
+        { status: 200 }
+      );
+    }
+
+    if (u.startsWith("https://api.spotify.com/v1/me/player/queue") && method === "POST") {
+      queuedToken = auth;
+      queuedUrl = u;
+      return new Response(null, { status: 204 });
+    }
+
+    throw new Error(`Unexpected fetch: ${method} ${u}`);
+  };
+
+  try {
+    const accounts = getSpotifyAccounts();
+    assert.equal(accounts.length, 2);
+
+    const status = await getSpotifyStatus();
+    assert.equal(status.ok, true);
+    assert.equal(status.account.displayName, "Partner");
+    assert.equal(status.isPlaying, true);
+    assert.equal(status.track.name, "שיר מתנגן");
+    assert.equal(status.accounts.length, 2);
+
+    const qRes = await controlSpotifyPlayback({
+      action: "queue",
+      query: "מה אני נראה לך פלד",
+    });
+    assert.equal(qRes.ok, true);
+    assert.equal(qRes.account, "Partner");
+    assert.equal(queuedToken, "Bearer tok-partner");
+    assert.ok(queuedUrl.includes("device_id=tv-q80"));
+    assert.equal(qRes.queued.uri, "spotify:track:peled1");
+
+    const best = selectBestAccountSnapshot([
+      { account: { id: "a" }, isPlayingOnTv: false, tvDevice: null, isPlaying: false },
+      { account: { id: "b" }, isPlayingOnTv: true, tvDevice: { id: "tv" }, isPlaying: true },
+    ]);
+    assert.equal(best.account.id, "b");
+  } finally {
+    globalThis.fetch = origFetch;
+    resetSpotifyTokenCache();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     for (const [k, v] of Object.entries(savedEnv)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
