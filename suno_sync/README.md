@@ -1,6 +1,6 @@
 # suno-sync
 
-Copies my unlocked Suno songs to Google Drive and gives each one a share page with live lyrics.
+Copies my Suno songs (downloading unlocked songs and recording locked songs via Chromium/PulseAudio) to Google Drive and gives each one a share page with live lyrics.
 Full setup guide: [SETUP.md](SETUP.md).
 
 ## Links
@@ -19,6 +19,18 @@ Full setup guide: [SETUP.md](SETUP.md).
 
 Double-click **`sync_songs.bat`**: it downloads newly unlocked songs, uploads them to Drive, and updates the phone page (GitHub publishes it in about a minute).
 Only the phone page: **`update_phone_page.bat`**.
+
+On Linux, `./sync_songs.sh` syncs all new songs; `./sync_songs.sh "Song title"`
+tests the full process for one matching song, even if already synced. Both run
+in Docker. Unlocked songs are downloaded; locked songs are played in Chromium,
+recorded from the host sound-card monitor, and converted using Suno's duration.
+Both modes also update and publish the phone page.
+
+After updating the code, run `docker compose build suno-sync` to rebuild the image.
+The Linux Compose override mounts `/run/user/${PUID:-1001}/pulse/native` for
+PulseAudio/PipeWire access. Set `PUID` and `PGID` in `.env` to the host audio user's
+UID/GID (`id -u` / `id -g`). That user's audio session must be running.
+Recordings are saved in the shared `data/wav/` directory.
 
 ## Songs on the phone (Spotify)
 
@@ -43,4 +55,4 @@ Keys: `q` = next song, `Ctrl+C` = stop.
 
 ## Add songs
 
-Unlock a song on suno.com (Download → Unlock & Download), then run `sync_songs.bat` (the home server also syncs it within an hour). Songs downloaded earlier: put the MP3s (file name = song title) in `data\import` and run `.venv\Scripts\python.exe local_run.py import`.
+On Linux, run `./sync_songs.sh` — unlocked songs are downloaded directly and locked songs are automatically recorded via Chromium/PulseAudio. On Windows, unlock a song on suno.com (Download → Unlock & Download), then run `sync_songs.bat` (the home server also syncs it within an hour). Songs downloaded earlier: put the MP3s (file name = song title) in `data\import` and run `.venv\Scripts\python.exe local_run.py import`.

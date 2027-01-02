@@ -98,7 +98,7 @@ class Config:
         default_factory=lambda: _str("GDRIVE_CLIENT_SECRET", "/data/google_client_secret.json")
     )
     gdrive_token: str = field(default_factory=lambda: _str("GDRIVE_TOKEN", "/data/google_token.json"))
-    gdrive_auth_port: int = field(default_factory=lambda: _int("GDRIVE_AUTH_PORT", 8765))
+    gdrive_auth_port: int = field(default_factory=lambda: _int("GDRIVE_AUTH_PORT", 8766))
 
     # Give every uploaded mp3/jpg/json "anyone with the link can view" so the
     # static GitHub Pages player can stream them. Off by default.

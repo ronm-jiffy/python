@@ -1,8 +1,17 @@
 services:
   suno-sync:
     user: "${PUID:-1001}:${PGID:-1001}"
+    environment:
+      PULSE_SERVER: unix:/tmp/pulse-native
+    shm_size: "1gb"
     volumes:
       - ./data:/data
       - ./web:/opt/suno-sync/web
+      - type: bind
+        source: /run/user/${PUID:-1001}/pulse/native
+        target: /tmp/pulse-native
+        read_only: true
+        bind:
+          create_host_path: false
   player:
     user: "${PUID:-1001}:${PGID:-1001}"

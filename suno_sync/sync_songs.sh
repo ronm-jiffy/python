@@ -3,10 +3,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 # Optional single-song test:  ./sync_songs.sh "Song title"
-# Runs locally from .venv (locked songs need this machine's sound card), not in Docker.
+# Both full and single-song syncs run in Docker.
 SONG="${1:-}"
 run_app() {
-  if [ -n "$SONG" ]; then .venv/bin/python local_run.py "$@"; else docker compose run --rm -T suno-sync "$@"; fi
+  docker compose run --rm -T suno-sync "$@"
 }
 
 echo "=== 1/2  Syncing ${SONG:+'$SONG' from }Suno ==="

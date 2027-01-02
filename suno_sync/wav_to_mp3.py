@@ -6,12 +6,13 @@ import argparse
 import array
 import json
 import math
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-OUTPUT_DIR = ROOT / "data" / "mp3"
+OUTPUT_DIR = Path(os.environ.get("DATA_DIR", ROOT / "data")) / "mp3"
 
 
 def ffprobe_info(path: Path) -> dict:

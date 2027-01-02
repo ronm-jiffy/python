@@ -54,7 +54,7 @@ def authorize(cfg: Config, manual: bool = False) -> None:
         flow.fetch_token(authorization_response=resp)
         creds = flow.credentials
     else:
-        # Container port must be published (-p 8765:8765) and you open the URL
+        # Container port must be published (-p 8766:8766) and you open the URL
         # from a browser on the same machine.
         creds = flow.run_local_server(
             host="localhost",
@@ -76,7 +76,7 @@ class Drive:
         self.cfg = cfg
         token = Path(cfg.gdrive_token)
         if not token.is_file():
-            raise RuntimeError(f"No Google token at {token}. Run: docker compose run --rm -p 8765:8765 suno-sync auth-drive")
+            raise RuntimeError(f"No Google token at {token}. Run: docker compose run --rm -p 8766:8766 suno-sync auth-drive")
         creds = Credentials.from_authorized_user_file(str(token), cfg.gdrive_scopes)
         if not creds.valid:
             if creds.expired and creds.refresh_token:

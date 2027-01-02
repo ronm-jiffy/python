@@ -17,7 +17,7 @@ if str(SUNO_SYNC_DIR) not in sys.path:
 from local_run import play_song  # noqa: E402
 from wav_to_mp3 import wav_to_mp3  # noqa: E402
 
-OUTPUT_DIR = ROOT / "data" / "wav"
+OUTPUT_DIR = Path(os.environ.get("DATA_DIR", ROOT / "data")) / "wav"
 
 
 def _safe_filename(name: str) -> str:

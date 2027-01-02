@@ -5,6 +5,7 @@ import logging
 import re
 import shutil
 import tempfile
+import time
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -101,12 +102,15 @@ class Syncer:
         done = failed = 0
         self.locked_skipped = 0
         for clip in self.iter_candidates():
+            started = time.monotonic()
             try:
                 self.process(clip)
                 done += 1
+                log.info("Done '%s' (%s) in %.1fs [%d synced, %d failed so far]",
+                         clip.title, clip.id, time.monotonic() - started, done, failed)
             except Exception:
                 failed += 1
-                log.exception("Failed to sync '%s' (%s)", clip.title, clip.id)
+                log.exception("Failed to sync '%s' (%s) after %.1fs", clip.title, clip.id, time.monotonic() - started)
         log.info("Sync finished: %d new, %d failed, %d of the new songs were download-locked (recorded instead)",
                  done, failed, self.locked_skipped)
         return failed
@@ -126,6 +130,7 @@ class Syncer:
             except Exception:
                 log.exception("Failed to sync '%s' (%s)", clip.title, clip.id)
                 return 1
+            log.info("Done '%s' (%s)", clip.title, clip.id)
             return 0
         log.error("No finished song matches '%s'", name)
         return 1
@@ -165,12 +170,19 @@ class Syncer:
                 if source.resolve() != mp3.resolve():
                     shutil.copyfile(source, mp3)
             elif clip.download_unlocked:
+                log.info("  [1/5] downloading '%s'", clip.title)
                 mp3.write_bytes(self.suno.download(self.suno.download_url(clip)))
             else:
                 from record_song import record_song_mp3  # needs ffmpeg + a sound card + Playwright
 
+                log.info("  [1/5] '%s' is download-locked: playing + recording it via browser, then converting to mp3 "
+                         "(Suno duration %ss)", clip.title, clip.duration)
                 record_song_mp3(clip.title, mp3, clip.duration)
+            log.info("  '%s' %s -> %s (%.1f MB)", clip.title,
+                     "copied" if source is not None else "downloaded" if clip.download_unlocked else "recorded",
+                     mp3, mp3.stat().st_size / 1e6)
 
+            log.info("  [2/5] cover image + lyrics file")
             cover = None
             jpg = out_dir / f"{base}.jpg"
             if clip.image_url:
@@ -183,6 +195,7 @@ class Syncer:
             txt = out_dir / f"{base}.txt"
             txt.write_text(lyrics_text(clip, artist, created), encoding="utf-8")
 
+            log.info("  [3/5] writing ID3 tags")
             tag_mp3(
                 mp3,
                 title=clip.title,
@@ -214,11 +227,15 @@ class Syncer:
                 "drive": {},
                 "static_link": "",
             }
+            log.info("  [4/5] fetching timed lyrics + info json")
             self._add_aligned_lyrics(info, out_dir, base)
             songinfo.write(out_dir / f"{base}.json", info)
 
             if self.drive:
+                log.info("  [5/5] uploading to Google Drive")
                 self.publish_to_drive(info, out_dir, base, sub)
+            else:
+                log.info("  [5/5] Google Drive disabled - kept local copy only")
 
             self.state.mark(clip.id, clip.title, clip.created_at, info["drive"].get("mp3", ""))
             if info.get("static_link"):

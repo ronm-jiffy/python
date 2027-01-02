@@ -16,7 +16,7 @@ For each song it writes:
 
 Already-synced songs are recorded in `data/state.sqlite3`, so each song is downloaded only once.
 
-**Download limit:** Suno now limits downloads per account (Free plan: a few lifetime downloads that never reset; Pro/Premier: a monthly allowance). A song must be *unlocked* first with **Download → Unlock & Download** on suno.com. The app syncs only songs that are already unlocked, using the same download request as the website, so it never spends a download. Locked songs are skipped (counted in the log as "skipped"), and are synced on the next run after you unlock them.
+**Download limit:** Suno now limits downloads per account (Free plan: a few lifetime downloads that never reset; Pro/Premier: a monthly allowance). Unlocked songs are downloaded directly using the same download request as the website, so the app never spends a download. On Linux (via `./sync_songs.sh`), locked songs are automatically played in Chromium, recorded from the host PulseAudio/PipeWire sound-card monitor, and converted to MP3 using Suno's exact track duration. In API-only mode, locked songs are skipped until unlocked or recorded.
 
 > ⚠️ Suno has no official API. This tool calls the same private endpoints the suno.com website uses, so it can break when Suno changes them. Use it only with your own account and in a gentle way (it polls once an hour by default). Check Suno's Terms of Service for your plan.
 
@@ -48,7 +48,7 @@ A personal Google account needs an OAuth "Desktop app" client.
 
    **On the same machine as your browser:**
    ```powershell
-   docker compose run --rm -p 8765:8765 suno-sync auth-drive
+   docker compose run --rm -p 8766:8766 suno-sync auth-drive
    ```
    Open the printed URL and approve.
 
@@ -56,7 +56,7 @@ A personal Google account needs an OAuth "Desktop app" client.
    ```powershell
    docker compose run --rm suno-sync auth-drive --manual
    ```
-   Open the URL on any PC and approve. The browser then lands on a `localhost:8765` page that fails to load. Copy that full address and paste it back into the terminal.
+   Open the URL on any PC and approve. The browser then lands on a `localhost:8766` page that fails to load. Copy that full address and paste it back into the terminal.
 
    You can also run the auth on your PC and copy `data/google_token.json` to the server.
 
@@ -187,7 +187,7 @@ Note that the Drive folder itself doesn't need to be shared. Each song's files a
 ## Deployment notes
 
 - **Windows Server / Windows PC:** Docker Desktop with WSL2 (Linux containers). Keep the project folder **outside OneDrive** on the server, so OneDrive doesn't lock the sqlite/state files.
-- **Linux server:** `docker compose up -d` works the same. The container runs as UID 1000. If `./data` belongs to a different user, run `sudo chown -R 1000:1000 data`.
+- **Linux server:** `docker compose up -d` works the same. Set `PUID` and `PGID` in `.env` to match the host user's UID/GID (`id -u` / `id -g`, e.g. `1001`) so the container can write to `./data` and access `/run/user/${PUID}/pulse/native` for PulseAudio/PipeWire recording.
 - Without Google Drive: set `GDRIVE_ENABLED=false`. Files stay in `data/songs/`, which you can point at a Google Drive for Desktop / rclone-synced folder.
 - Everything persistent lives in `./data`: cookie, Google token, state, and local song copies. Back up this folder, and don't share it.
 
@@ -195,7 +195,7 @@ Note that the Drive folder itself doesn't need to be shared. Each song's files a
 
 | Symptom | Fix |
 |---|---|
-| Log says "N skipped (download locked in Suno)" | Those songs aren't unlocked for download. Unlock the ones you want on suno.com (Download → Unlock & Download); the next run syncs them. |
+| Log says "N skipped (download locked in Suno)" | Those songs aren't unlocked for download. On Linux, run `./sync_songs.sh` to automatically record locked songs via Chromium/PulseAudio, or unlock them on suno.com (Download → Unlock & Download). |
 | `SunoAuthError: no active session` / 401 | The cookie expired or is missing `__client`. Copy a fresh cookie (step 1). |
 | `check` works but returns 0 clips / odd shape | Run `dump-feed`, look at the JSON, and adjust `SUNO_FEED_PATH` (e.g. `/api/feed/?page={page}`). |
 | `invalid_grant` from Google | The token expired (the app is still in "Testing" mode) or was revoked. Publish the app and run `auth-drive` again. |
