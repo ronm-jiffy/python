@@ -80,6 +80,7 @@ import {
   controlSpotifyPlayback,
   getSpotifyStatus,
   playSpotifyOnTv,
+  searchSpotifyCandidates,
 } from "./spotify.js";
 import {
   addWatchedGroupsToChat,
@@ -1276,9 +1277,37 @@ export const TOOL_DECLARATIONS = [
     },
   },
   {
+    name: "spotify_search",
+    description:
+      "Search Spotify and present up to 5 clickable track options (Telegram inline buttons) for the user to choose from — ideal when the user wants to browse/pick a version, OR when the user gave a lyric snippet / partial description and 2-5 candidate songs could match (pass `queries` with the candidate 'Song Artist' strings).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "Single Spotify search query (when searching by one title/artist).",
+        },
+        queries: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
+          description:
+            "Optional list of 2-5 candidate 'Song Artist' queries (e.g. from lyrics identification) to resolve into clickable Spotify buttons.",
+        },
+        mode: {
+          type: Type.STRING,
+          description: "'play' (default — user wants to play now) or 'queue' (user wants to add to queue).",
+        },
+        limit: {
+          type: Type.INTEGER,
+          description: "Max options to return (1-5, default 5).",
+        },
+      },
+    },
+  },
+  {
     name: "spotify_play_on_tv",
     description:
-      "All-in-one music playback on the living-room Samsung Q80T TV via Spotify: automatically wakes the TV if off (Wake-on-LAN), stops any active movie stream, launches the Spotify app on the TV, searches Spotify for the requested song/artist/album/playlist, waits for the TV to appear on Spotify Connect, and starts playing it directly on the TV.",
+      "All-in-one music playback on the living-room Samsung Q80T TV via Spotify: automatically wakes the TV if off, launches the Spotify app on the TV, searches Spotify, and plays via a 1-song private playlist so Spotify's native Autoplay picks subsequent songs. If the search is ambiguous across multiple artists, automatically returns `needsChoice: true` with ranked `options` (Telegram adds clickable inline buttons).",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -1304,6 +1333,11 @@ export const TOOL_DECLARATIONS = [
         shuffle: {
           type: Type.BOOLEAN,
           description: "Optional shuffle toggle (useful for playlists/albums).",
+        },
+        confirm_if_ambiguous: {
+          type: Type.BOOLEAN,
+          description:
+            "Default true: return clickable options instead of guessing if multiple artists match. Set false only if the user explicitly chose one or asked to just play the top match.",
         },
       },
     },
@@ -1331,6 +1365,11 @@ export const TOOL_DECLARATIONS = [
         spotify_uri: {
           type: Type.STRING,
           description: "Optional exact Spotify track URI when action='queue'.",
+        },
+        confirm_if_ambiguous: {
+          type: Type.BOOLEAN,
+          description:
+            "Default true for action='queue': return clickable options if multiple artists match.",
         },
       },
       required: ["action"],
@@ -2449,6 +2488,14 @@ export async function executeToolCall(call, chatState, senderName) {
         imdbId: args.imdb_id ? String(args.imdb_id) : "",
       });
     }
+    if (name === "spotify_search") {
+      return await searchSpotifyCandidates({
+        query: args.query ? String(args.query) : "",
+        queries: Array.isArray(args.queries) ? args.queries : [],
+        mode: args.mode ? String(args.mode) : "play",
+        limit: args.limit !== undefined ? Number(args.limit) : 5,
+      });
+    }
     if (name === "spotify_play_on_tv") {
       return await playSpotifyOnTv({
         query: args.query ? String(args.query) : "",
@@ -2456,6 +2503,8 @@ export async function executeToolCall(call, chatState, senderName) {
         spotifyUri: args.spotify_uri ? String(args.spotify_uri) : "",
         volume: args.volume !== undefined ? Number(args.volume) : null,
         shuffle: args.shuffle !== undefined ? Boolean(args.shuffle) : null,
+        confirmIfAmbiguous:
+          args.confirm_if_ambiguous === undefined ? true : Boolean(args.confirm_if_ambiguous),
       });
     }
     if (name === "spotify_control") {
@@ -2464,6 +2513,8 @@ export async function executeToolCall(call, chatState, senderName) {
         volume: args.volume !== undefined ? Number(args.volume) : null,
         query: args.query ? String(args.query) : "",
         spotifyUri: args.spotify_uri ? String(args.spotify_uri) : "",
+        confirmIfAmbiguous:
+          args.confirm_if_ambiguous === undefined ? true : Boolean(args.confirm_if_ambiguous),
       });
     }
     if (name === "spotify_status") {

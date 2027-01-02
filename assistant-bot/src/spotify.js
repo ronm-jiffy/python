@@ -7,14 +7,19 @@ export const SPOTIFY_SCOPES = [
   "user-modify-playback-state",
   "user-read-currently-playing",
   "user-read-private",
+  "playlist-read-private",
+  "playlist-modify-private",
 ];
 
 export const DEFAULT_SPOTIFY_TV_APP_ID = "3201606009684";
+export const TV_RADIO_PLAYLIST_NAME = "Batyah TV";
 const SPOTIFY_TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token";
 const SPOTIFY_API_BASE = "https://api.spotify.com/v1";
 
 // Per-account in-memory access token cache: accountKey -> { accessToken, expiresAt }
 const accessTokenCache = new Map();
+// Per-account cached reusable 1-song private playlist ID for native Spotify Autoplay
+const radioPlaylistIdCache = new Map();
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -148,6 +153,7 @@ export function isSpotifyConfigured() {
 
 export function resetSpotifyTokenCache() {
   accessTokenCache.clear();
+  radioPlaylistIdCache.clear();
 }
 
 function getAccountCacheKey(account) {
@@ -544,11 +550,237 @@ function formatTrackItem(item) {
     id: item.id,
     name: item.name,
     artists: (item.artists || []).map((a) => a.name).join(", "),
+    primaryArtist: item.artists?.[0]?.name || "",
+    artistNames: (item.artists || []).map((a) => a.name).filter(Boolean),
     album: item.album?.name || "",
     durationSec: Math.round((item.duration_ms || 0) / 1000),
+    popularity: typeof item.popularity === "number" ? item.popularity : null,
     uri: item.uri,
     url: item.external_urls?.spotify || "",
   };
+}
+
+const UNWANTED_VARIANT_PATTERNS = [
+  { key: "karaoke", re: /\bkaraoke\b|קריוקי/i },
+  { key: "tribute", re: /\btribute\b|originally performed/i },
+  { key: "cover", re: /\bcover\b|קאבר/i },
+  { key: "instrumental", re: /\binstrumental\b|אינסטרומנטל/i },
+  { key: "lullaby", re: /\blullaby\b|music box|8-?bit|ringtone/i },
+  { key: "sped", re: /\bsped up\b|\bslowed\b|\breverb\b/i },
+  { key: "remix", re: /\bremix\b|רמיקס/i },
+  { key: "live", re: /\blive\b|\bבלייב\b|\bבהופעה\b|לייב/i },
+];
+
+function normalizeSearchText(str = "") {
+  return String(str || "")
+    .toLowerCase()
+    .replace(/['"`׳״.,!?()[\]{}:;–—\-_/\\]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function tokenizeSearchText(str = "") {
+  return normalizeSearchText(str)
+    .split(" ")
+    .filter((t) => t.length >= 2);
+}
+
+/**
+ * Ranks and deduplicates Spotify track search results:
+ * - Boosts exact/strong title matches and artist matches
+ * - Boosts higher Spotify popularity when present
+ * - Demotes Karaoke / Cover / Tribute / Remix / Live versions unless explicitly requested
+ */
+export function rankSpotifyTracks(tracks = [], query = "") {
+  if (!Array.isArray(tracks) || tracks.length === 0) return [];
+
+  const normQuery = normalizeSearchText(query);
+  const queryTokens = tokenizeSearchText(query);
+
+  const scored = [];
+  const seenUris = new Set();
+  const seenTrackArtist = new Set();
+
+  for (let i = 0; i < tracks.length; i++) {
+    const t = tracks[i];
+    if (!t || !t.uri || seenUris.has(t.uri)) continue;
+    seenUris.add(t.uri);
+
+    const normTitle = normalizeSearchText(t.name);
+    const normArtists = normalizeSearchText(t.artists);
+    const dedupeKey = `${normTitle}::${normalizeSearchText(t.primaryArtist || t.artists)}`;
+    if (seenTrackArtist.has(dedupeKey)) continue;
+    seenTrackArtist.add(dedupeKey);
+
+    const titleTokens = tokenizeSearchText(t.name);
+    const artistTokens = tokenizeSearchText(t.artists);
+
+    let score = 0;
+    // Slight preference for Spotify's native relevance rank
+    score += Math.max(0, 15 - i * 1.5);
+
+    // Popularity signal (0-100 -> up to +20)
+    if (typeof t.popularity === "number") {
+      score += t.popularity * 0.2;
+    }
+
+    // Exact title match or query starts/contains title
+    const exactTitleMatch = normTitle && (normTitle === normQuery || normQuery.includes(normTitle));
+    if (exactTitleMatch) {
+      score += 40;
+    }
+
+    // Title token overlap
+    let titleMatches = 0;
+    for (const qt of queryTokens) {
+      if (titleTokens.some((tt) => tt === qt || tt.includes(qt) || qt.includes(tt))) {
+        titleMatches++;
+      }
+    }
+    const titleCoverage = queryTokens.length > 0 ? titleMatches / queryTokens.length : 0;
+    score += titleCoverage * 30;
+
+    // Artist match check (did the user specify this artist?)
+    const artistMatched =
+      artistTokens.length > 0 &&
+      queryTokens.some((qt) => artistTokens.some((at) => at === qt || (qt.length >= 3 && at.includes(qt))));
+    if (artistMatched) {
+      score += 38;
+    }
+
+    // Demote unwanted variants (karaoke/cover/live/remix) unless user explicitly asked for them
+    const combinedMeta = `${t.name || ""} ${t.album || ""} ${t.artists || ""}`;
+    let isVariant = false;
+    for (const pat of UNWANTED_VARIANT_PATTERNS) {
+      if (pat.re.test(combinedMeta) && !pat.re.test(query)) {
+        score -= pat.key === "live" || pat.key === "remix" ? 22 : 45;
+        isVariant = true;
+      }
+    }
+
+    scored.push({
+      ...t,
+      _score: Math.round(score * 10) / 10,
+      _artistMatched: artistMatched,
+      _exactTitleMatch: Boolean(exactTitleMatch),
+      _titleCoverage: titleCoverage,
+      _isVariant: isVariant,
+    });
+  }
+
+  scored.sort((a, b) => b._score - a._score);
+  return scored;
+}
+
+/**
+ * Determines whether a Spotify track search is ambiguous enough that we should
+ * ask the user to pick via Telegram inline buttons instead of guessing blindly.
+ */
+export function assessTrackAmbiguity(rankedTracks = [], query = "") {
+  if (!Array.isArray(rankedTracks) || rankedTracks.length <= 1) {
+    return { ambiguous: false, reason: "single_or_empty" };
+  }
+
+  const top = rankedTracks[0];
+  const second = rankedTracks[1];
+
+  // If user explicitly mentioned the top track's artist (e.g. "מה אני נראה לך פלד"), play directly!
+  if (top._artistMatched && !second._artistMatched) {
+    return { ambiguous: false, reason: "artist_matched" };
+  }
+  if (top._artistMatched && top._score - second._score >= 12) {
+    return { ambiguous: false, reason: "artist_and_score_clear" };
+  }
+
+  // Check if multiple distinct artists have strong matches for the same/similar title
+  const topArtistNorm = normalizeSearchText(top.primaryArtist || top.artists);
+  const competingArtists = rankedTracks.slice(1, 5).filter((cand) => {
+    const candArtistNorm = normalizeSearchText(cand.primaryArtist || cand.artists);
+    if (!candArtistNorm || candArtistNorm === topArtistNorm) return false;
+    if (cand._isVariant) return false;
+    const scoreClose = top._score - cand._score <= 22;
+    const titleAlsoMatches = cand._exactTitleMatch || cand._titleCoverage >= 0.6;
+    return scoreClose && titleAlsoMatches;
+  });
+
+  if (competingArtists.length > 0) {
+    return { ambiguous: true, reason: "multiple_artists_match_title" };
+  }
+
+  // If the top match barely overlaps with the query words at all, ask instead of playing random music
+  if (!top._exactTitleMatch && top._titleCoverage < 0.4 && !top._artistMatched) {
+    return { ambiguous: true, reason: "low_match_confidence" };
+  }
+
+  return { ambiguous: false, reason: "clear_winner" };
+}
+
+function stripInternalScoreFields(track) {
+  if (!track || typeof track !== "object") return track;
+  const { _score, _artistMatched, _exactTitleMatch, _titleCoverage, _isVariant, ...clean } = track;
+  return clean;
+}
+
+/**
+ * Prepares a reusable 1-song private playlist ("Batyah TV") on the active account
+ * containing ONLY the requested track.
+ *
+ * Why: Spotify's PUT /me/player/play with a raw `uris` array disables Spotify's native
+ * Autoplay/Radio on Samsung TVs, stopping after 1 song. Playing a 1-track playlist via
+ * `context_uri` (with repeat=off) plays the exact requested song and then immediately
+ * hands off to Spotify's OWN native Autoplay algorithm to choose all subsequent songs.
+ */
+export async function prepareSingleTrackAutoplayContext(account, trackUri) {
+  if (!account || !trackUri) return null;
+
+  let playlistId = radioPlaylistIdCache.get(account.id) || null;
+
+  if (!playlistId) {
+    const { data } = await spotifyFetch("/me/playlists?limit=50", { account });
+    const existing = (data?.items || []).find(
+      (p) => p && String(p.name || "").trim() === TV_RADIO_PLAYLIST_NAME
+    );
+    if (existing?.id) {
+      playlistId = existing.id;
+    } else {
+      const created = await spotifyFetch("/me/playlists", {
+        method: "POST",
+        account,
+        body: {
+          name: TV_RADIO_PLAYLIST_NAME,
+          description: "Auto-managed single-track launcher for native Spotify Autoplay on TV",
+          public: false,
+        },
+      });
+      playlistId = created?.data?.id || null;
+    }
+    if (playlistId) {
+      radioPlaylistIdCache.set(account.id, playlistId);
+    }
+  }
+
+  if (!playlistId) return null;
+
+  // Replace playlist contents with ONLY the requested track (2026 Spotify API uses /items)
+  try {
+    await spotifyFetch(`/playlists/${encodeURIComponent(playlistId)}/items`, {
+      method: "PUT",
+      account,
+      body: { uris: [trackUri] },
+    });
+  } catch (err) {
+    if (err?.status === 404) {
+      await spotifyFetch(`/playlists/${encodeURIComponent(playlistId)}/tracks`, {
+        method: "PUT",
+        account,
+        body: { uris: [trackUri] },
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  return `spotify:playlist:${playlistId}`;
 }
 
 function formatSearchItem(item, type) {
@@ -611,14 +843,82 @@ export async function searchSpotify({ query, type = "track", limit = 5, account 
   const { data } = await spotifyFetch(`/search?${params.toString()}`, { account });
   const bucketKey = `${cleanType}s`;
   const rawItems = (data?.[bucketKey]?.items || []).filter(Boolean);
-  const results = rawItems.map((it) => formatSearchItem(it, cleanType)).filter(Boolean);
+  let results = rawItems.map((it) => formatSearchItem(it, cleanType)).filter(Boolean);
+
+  let ambiguity = { ambiguous: false, reason: "non_track" };
+  if (cleanType === "track") {
+    const ranked = rankSpotifyTracks(results, q);
+    ambiguity = assessTrackAmbiguity(ranked, q);
+    results = ranked.map(stripInternalScoreFields);
+  }
 
   return {
     ok: true,
     query: q,
     type: cleanType,
     count: results.length,
+    ambiguous: ambiguity.ambiguous,
+    ambiguityReason: ambiguity.reason,
     results,
+  };
+}
+
+/**
+ * Resolves 1..5 candidate queries (for example multiple songs guessed from lyrics)
+ * into deduplicated Spotify track options for user selection via inline buttons.
+ */
+export async function searchSpotifyCandidates({
+  query = "",
+  queries = [],
+  type = "track",
+  mode = "play",
+  limit = 5,
+} = {}) {
+  if (!isSpotifyConfigured()) {
+    return { ok: false, error: "ספוטיפיי עדיין לא מחובר לבוט." };
+  }
+
+  const list = Array.isArray(queries)
+    ? queries.map((q) => String(q || "").trim()).filter(Boolean).slice(0, 5)
+    : [];
+
+  if (list.length > 0) {
+    const searches = await Promise.all(
+      list.map((q) => searchSpotify({ query: q, type: "track", limit: 3 }).catch(() => null))
+    );
+    const seen = new Set();
+    const options = [];
+    for (const s of searches) {
+      const top = s?.ok && Array.isArray(s.results) ? s.results[0] : null;
+      if (top && top.uri && !seen.has(top.uri)) {
+        seen.add(top.uri);
+        options.push(top);
+      }
+    }
+    if (options.length === 0) {
+      return { ok: false, error: "לא נמצאו תוצאות מתאימות בספוטיפיי." };
+    }
+    return {
+      ok: true,
+      needsChoice: true,
+      action: mode === "queue" ? "queue" : "play",
+      queries: list,
+      count: options.length,
+      options: options.slice(0, 5),
+    };
+  }
+
+  const single = await searchSpotify({ query, type, limit: Math.max(limit, 8) });
+  if (!single.ok || !single.results?.length) {
+    return { ok: false, error: single.error || `לא נמצאו תוצאות בספוטיפיי עבור "${query}".` };
+  }
+  return {
+    ok: true,
+    needsChoice: true,
+    action: mode === "queue" ? "queue" : "play",
+    query: single.query,
+    count: Math.min(limit, single.results.length),
+    options: single.results.slice(0, Math.min(limit, 5)),
   };
 }
 
@@ -633,6 +933,7 @@ export async function playSpotifyOnTv({
   volume = null,
   shuffle = null,
   wakeTv = true,
+  confirmIfAmbiguous = true,
 } = {}) {
   const accounts = getSpotifyAccounts();
   if (accounts.length === 0) {
@@ -649,40 +950,65 @@ export async function playSpotifyOnTv({
     return { ok: false, error: "יש לציין שם שיר/אמן/פלייליסט (query) או spotify_uri." };
   }
 
-  // Run Spotify search in parallel with waking the TV and opening Spotify app
-  const searchPromise = cleanUri
-    ? Promise.resolve({
-        ok: true,
-        results: [{ type: cleanUri.split(":")[1] || "track", uri: cleanUri, name: cleanUri }],
-      })
-    : searchSpotify({ query: cleanQuery, type, limit: 5, account: accounts[0] });
-
-  const tvPrepPromise = (async () => {
-    const tv = wakeTv ? await ensureTvAwake() : await resolveTvTarget();
-    let appResult = { ok: false, launched: false };
-    if (tv.online) {
+  let searchRes;
+  if (cleanUri) {
+    let resolvedTrack = {
+      type: cleanUri.split(":")[1] || "track",
+      id: cleanUri.split(":")[2] || "",
+      uri: cleanUri,
+      name: cleanUri,
+    };
+    if (cleanUri.startsWith("spotify:track:") && resolvedTrack.id) {
       try {
-        appResult = await launchSpotifyAppOnTv(tv.ip);
-      } catch (err) {
-        console.warn("[Spotify] Failed to launch Spotify app on TV:", err.message);
+        const trackRes = await spotifyFetch(`/tracks/${encodeURIComponent(resolvedTrack.id)}`, {
+          account: accounts[0],
+        });
+        if (trackRes?.data?.id) {
+          resolvedTrack = formatTrackItem(trackRes.data);
+        }
+      } catch {
+        // Keep minimal URI metadata
       }
     }
-    return { tv, appResult };
-  })();
-
-  const [searchRes, { tv, appResult }] = await Promise.all([searchPromise, tvPrepPromise]);
+    searchRes = { ok: true, ambiguous: false, results: [resolvedTrack] };
+  } else {
+    searchRes = await searchSpotify({ query: cleanQuery, type, limit: 10, account: accounts[0] });
+  }
 
   if (!searchRes.ok || !searchRes.results || searchRes.results.length === 0) {
     return {
       ok: false,
       error: `לא נמצאו תוצאות בספוטיפיי עבור "${cleanQuery}".`,
-      tvOnline: tv.online,
-      tvWoken: Boolean(tv.woken),
-      appLaunched: Boolean(appResult.launched),
     };
   }
 
+  // If the search is genuinely ambiguous (e.g. multiple artists have popular songs with this title),
+  // ask the user to pick via Telegram inline buttons BEFORE waking the TV or interrupting playback!
+  if (confirmIfAmbiguous && !cleanUri && searchRes.ambiguous) {
+    return {
+      ok: true,
+      needsChoice: true,
+      action: "play",
+      query: cleanQuery,
+      ambiguityReason: searchRes.ambiguityReason,
+      options: searchRes.results.slice(0, 5),
+    };
+  }
+
+  const tv = wakeTv ? await ensureTvAwake() : await resolveTvTarget();
+  let appResult = { ok: false, launched: false };
+  if (tv.online) {
+    try {
+      appResult = await launchSpotifyAppOnTv(tv.ip);
+    } catch (err) {
+      console.warn("[Spotify] Failed to launch Spotify app on TV:", err.message);
+    }
+  }
+
   const selected = searchRes.results[0];
+
+  const isSingleTrack =
+    selected.type === "track" || selected.uri.startsWith("spotify:track:");
 
   // Wait for the TV to appear in Spotify Connect across ALL configured accounts (Duo support)
   const waitMs = appResult.launched || tv.woken ? 22000 : 8000;
@@ -739,10 +1065,38 @@ export async function playSpotifyOnTv({
     }
   }
 
-  const playBody =
-    selected.type === "track" || selected.uri.startsWith("spotify:track:")
-      ? { uris: [selected.uri] }
-      : { context_uri: selected.uri };
+  // For a single track, play it via a 1-song private playlist context so Spotify's OWN
+  // native Autoplay algorithm immediately takes over and picks all subsequent songs.
+  let playBody = null;
+  let nativeAutoplay = false;
+  let autoplayNote = null;
+
+  if (isSingleTrack) {
+    try {
+      const playlistContextUri = await prepareSingleTrackAutoplayContext(account, selected.uri);
+      if (playlistContextUri) {
+        playBody = { context_uri: playlistContextUri, offset: { position: 0 } };
+        nativeAutoplay = true;
+        // Ensure repeat is off so Spotify's native Autoplay kicks in after the 1 track
+        await spotifyFetch(
+          `/me/player/repeat?state=off&device_id=${encodeURIComponent(device.id)}`,
+          { method: "PUT", account }
+        ).catch(() => {});
+      }
+    } catch (err) {
+      console.warn("[Spotify] Native Autoplay playlist context skipped:", err.message);
+      autoplayNote =
+        err?.status === 403
+          ? "יש לאשר מחדש הרשאת playlist-modify-private כדי שספוטיפיי ימשיך אוטומטית לשירים דומים."
+          : err.message;
+    }
+    if (!playBody) {
+      playBody = { uris: [selected.uri] };
+    }
+  } else {
+    playBody = { context_uri: selected.uri };
+    nativeAutoplay = true;
+  }
 
   // Start playback on the TV (retry if TV app is still initializing Spotify Connect)
   let lastPlayErr = null;
@@ -793,6 +1147,8 @@ export async function playSpotifyOnTv({
       volumePercent: device.volume_percent,
     },
     playing: selected,
+    nativeAutoplay,
+    ...(autoplayNote ? { autoplayNote } : {}),
     alternatives: searchRes.results.slice(1, 4),
   };
 }
@@ -806,6 +1162,7 @@ export async function controlSpotifyPlayback({
   volume = null,
   query = "",
   spotifyUri = "",
+  confirmIfAmbiguous = true,
 } = {}) {
   if (!isSpotifyConfigured()) {
     return {
@@ -922,13 +1279,35 @@ export async function controlSpotifyPlayback({
   if (act === "queue") {
     let uri = String(spotifyUri || "").trim();
     let queuedItem = null;
+    let alternatives = [];
     if (!uri && query) {
-      const searchRes = await searchSpotify({ query, type: "track", limit: 1, account });
+      const searchRes = await searchSpotify({ query, type: "track", limit: 10, account });
       if (!searchRes.ok || !searchRes.results?.length) {
         return { ok: false, error: `לא נמצא שיר בשם "${query}" להוספה לתור.` };
       }
+      if (confirmIfAmbiguous && searchRes.ambiguous) {
+        return {
+          ok: true,
+          needsChoice: true,
+          action: "queue",
+          query,
+          ambiguityReason: searchRes.ambiguityReason,
+          options: searchRes.results.slice(0, 5),
+        };
+      }
       queuedItem = searchRes.results[0];
+      alternatives = searchRes.results.slice(1, 3);
       uri = queuedItem.uri;
+    } else if (uri && uri.startsWith("spotify:track:")) {
+      const trackId = uri.split(":")[2];
+      if (trackId) {
+        try {
+          const trackRes = await spotifyFetch(`/tracks/${encodeURIComponent(trackId)}`, { account });
+          if (trackRes?.data?.id) queuedItem = formatTrackItem(trackRes.data);
+        } catch {
+          // fallback to URI only
+        }
+      }
     }
     if (!uri) {
       return { ok: false, error: "יש לציין שם שיר או URI להוספה לתור." };
@@ -941,6 +1320,7 @@ export async function controlSpotifyPlayback({
       ok: true,
       action: "queue",
       queued: queuedItem || { uri },
+      alternatives,
       account: account.displayName,
       device: targetDevice.name,
     };

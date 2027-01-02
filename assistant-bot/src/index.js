@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { Bot } from "grammy";
+import { Bot, InlineKeyboard } from "grammy";
 import {
   addNote,
   appendHistory,
@@ -83,6 +83,7 @@ import {
   formatWatchlistMarkdown,
   listWatchlist,
 } from "./smartMedia.js";
+import { controlSpotifyPlayback, playSpotifyOnTv } from "./spotify.js";
 import { getGoogleAuthMode } from "./googleAuth.js";
 import { getProjectFolderDisplayPath } from "./googleDrive.js";
 import { sendFormattedMarkdown } from "./telegramFormat.js";
@@ -154,6 +155,52 @@ async function sendLongReply(ctx, text, extraOptions = {}) {
     text,
     extraOptions
   );
+}
+
+function truncateButtonLabel(str, maxLen = 34) {
+  const s = String(str || "").trim();
+  if (s.length <= maxLen) return s;
+  return `${s.slice(0, maxLen - 1)}…`;
+}
+
+function extractTrackId(opt) {
+  if (!opt) return "";
+  if (opt.id && /^[A-Za-z0-9]{10,32}$/.test(String(opt.id))) return String(opt.id);
+  const m = String(opt.uri || "").match(/^spotify:track:([A-Za-z0-9]{10,32})$/);
+  return m ? m[1] : "";
+}
+
+function buildSpotifyInlineKeyboard(spotifyChoice) {
+  const options = Array.isArray(spotifyChoice?.options) ? spotifyChoice.options : [];
+  const valid = options
+    .map((opt) => ({ opt, id: extractTrackId(opt) }))
+    .filter((x) => Boolean(x.id));
+  if (valid.length === 0) return null;
+
+  const kb = new InlineKeyboard();
+  const isQueue = spotifyChoice.mode === "queue";
+
+  if (spotifyChoice.isAlternative) {
+    const code = isQueue ? "q" : "p";
+    for (const { opt, id } of valid.slice(0, 2)) {
+      const label = truncateButtonLabel(`🔁 ${opt.name}${opt.artists ? ` — ${opt.artists}` : ""}`, 42);
+      kb.text(label, `sp:${code}:${id}`).row();
+    }
+    return kb;
+  }
+
+  for (const { opt, id } of valid.slice(0, 5)) {
+    const mainLabel = truncateButtonLabel(
+      `${isQueue ? "➕" : "▶"} ${opt.name}${opt.artists ? ` — ${opt.artists}` : ""}`,
+      32
+    );
+    if (isQueue) {
+      kb.text(mainLabel, `sp:q:${id}`).text("▶ נגן", `sp:p:${id}`).row();
+    } else {
+      kb.text(mainLabel, `sp:p:${id}`).text("➕ לתור", `sp:q:${id}`).row();
+    }
+  }
+  return kb;
 }
 
 async function downloadTelegramFile(ctx, fileId) {
@@ -1132,7 +1179,12 @@ bot.on("message", async (ctx) => {
       appendHistory(state, "model", result.text, "Gemini", maxHistory);
       recordUsage(state, result.model, result.usage);
 
-      await sendLongReply(ctx, result.text);
+      const replyExtra = {};
+      const spotifyKb = buildSpotifyInlineKeyboard(result.uiHints?.spotifyChoice);
+      if (spotifyKb) {
+        replyExtra.reply_markup = spotifyKb;
+      }
+      await sendLongReply(ctx, result.text, replyExtra);
     } catch (err) {
       console.error("Error handling message:", err);
       const errText = String(err?.message || "");
@@ -1158,6 +1210,68 @@ bot.on("message", async (ctx) => {
       );
     }
   });
+});
+
+bot.on("callback_query:data", async (ctx) => {
+  const userId = String(ctx.from?.id || "");
+  if (allowedUserIds.size > 0 && !allowedUserIds.has(userId)) {
+    await ctx.answerCallbackQuery({ text: "אין הרשאה.", show_alert: true });
+    return;
+  }
+
+  const data = String(ctx.callbackQuery?.data || "");
+  const match = data.match(/^sp:([pq]):([A-Za-z0-9]{10,32})$/);
+  if (!match) {
+    await ctx.answerCallbackQuery();
+    return;
+  }
+
+  const [, mode, trackId] = match;
+  const trackUri = `spotify:track:${trackId}`;
+  const sender = getSenderName(ctx);
+
+  try {
+    if (mode === "p") {
+      await ctx.answerCallbackQuery({ text: "🎵 מפעיל בטלוויזיה..." });
+      const res = await playSpotifyOnTv({
+        spotifyUri: trackUri,
+        confirmIfAmbiguous: false,
+      });
+      if (!res.ok) {
+        await sendLongReply(ctx, `⚠️ לא הצלחתי לנגן: ${res.error}`);
+        return;
+      }
+      const trackLabel = res.playing?.artists
+        ? `**${res.playing.name}** — ${res.playing.artists}`
+        : `**${res.playing?.name || trackUri}**`;
+      const accPart = res.account?.displayName ? ` (${res.account.displayName})` : "";
+      await sendLongReply(
+        ctx,
+        `▶️ ${sender} בחר/ה: ${trackLabel}\n📺 מנגן עכשיו ב-**${res.device?.name || "הטלוויזיה"}**${accPart}`
+      );
+    } else {
+      await ctx.answerCallbackQuery({ text: "➕ מוסיף לתור..." });
+      const res = await controlSpotifyPlayback({
+        action: "queue",
+        spotifyUri: trackUri,
+        confirmIfAmbiguous: false,
+      });
+      if (!res.ok) {
+        await sendLongReply(ctx, `⚠️ לא הצלחתי להוסיף לתור: ${res.error}`);
+        return;
+      }
+      const trackLabel = res.queued?.artists
+        ? `**${res.queued.name}** — ${res.queued.artists}`
+        : `**${res.queued?.name || trackUri}**`;
+      await sendLongReply(
+        ctx,
+        `➕ ${sender} הוסיף/ה לתור: ${trackLabel} (${res.device || "Spotify"})`
+      );
+    }
+  } catch (err) {
+    console.error("[Spotify callback] Error:", err);
+    await sendLongReply(ctx, `⚠️ שגיאה ב-Spotify: ${err?.message || "שגיאה לא ידועה"}`);
+  }
 });
 
 bot.catch((err) => {

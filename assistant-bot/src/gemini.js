@@ -169,7 +169,7 @@ const DOMAIN_PATTERNS = {
   media:
     /סרט|סרטים|סדרה|סדרות|פרק|עונה|לצפות|צפייה|לנגן|תנגן|נגן|שים לי|שים לנו|טלוויזיה|טלויזיה|טלוויז|סמסונג|כתוביות|תרגום|סנכרון|סטרמיו|המלצות|המשך צפייה|רשימת צפייה|פאוז|עצור|דלג|הרץ|הורד|הורדה|הורדות|ספריי|מקומי|כונן|דיסק|שטח פנוי|סאונד|סאונדבר|רמקול|איפוס|אין שמע|השמע|\btv\b|movie|series|episode|season|watch|watchlist|\bplay\b|pause|resume|seek|subtitle|stremio|smart.?media|imdb|netflix|torrent|download|library|local|earc|\barc\b|hdmi|soundbar|audio/i,
   spotify:
-    /ספוטיפיי|ספוטיפי|שיר|שירים|מוזיקה|מוסיקה|פלייליסט|אלבום|זמר|להקה|מנגן|תנגן|לנגן|נגן|שים לי|שים לנו|תשים|שיר הבא|השיר הבא|שיר קודם|העבר שיר|תעביר שיר|לתור|בתור|תור ההשמעה|אחרי זה|ווליום|עוצמ|spotify|song|music|track|playlist|album|artist|shuffle|queue|volume/i,
+    /ספוטיפיי|ספוטיפי|שיר|שירים|מוזיקה|מוסיקה|פלייליסט|אלבום|זמר|להקה|מנגן|תנגן|לנגן|נגן|שים לי|שים לנו|תשים|שיר הבא|השיר הבא|שיר קודם|העבר שיר|תעביר שיר|לתור|בתור|תור ההשמעה|אחרי זה|ווליום|עוצמ|מילים|שרים|ששרים|פזמון|הולך ככה|spotify|song|music|track|playlist|album|artist|shuffle|queue|volume|lyrics?/i,
   whatsapp:
     /וואטסאפ|ווטסאפ|וואטס|קבוצ|סיכום|כיתה|כיתת|גן |בגן|לגן|הורים|מורה|גננת|חוג|בי״ס|בית ספר|צבר|יעל|עופרי|יקינטון|רבין|אמירים|whatsapp|wa_|digest/i,
   google_files:
@@ -297,7 +297,8 @@ function buildSystemInstruction(chatState, { activeDomains, knowledgeFiles }) {
 
   if (includeSpotify) {
     lines.push(
-      "Spotify on TV guidance: whenever the user asks to play a song, music, artist, album, or playlist on the TV (or on Spotify, e.g. 'תנגן לי את השיר X בטלוויזיה' / 'שים מוזיקה בטלוויזיה'), call `spotify_play_on_tv` directly in a single step — it automatically wakes the Samsung Q80T TV if off, launches the Spotify app on the TV, searches Spotify, and starts playback on the TV! Do NOT use `media_play` for songs/music (that is only for movies & TV series). Whenever the user asks to add a song to the queue / play a song next ('תוסיף לתור את X' / 'תנגן את השיר הבא X' / 'שים אחרי זה את X'), call `spotify_control` with `action='queue'` and `query='X'`. Use `spotify_control` for pause/play/next/previous/volume/shuffle/queue, and `spotify_status` to see what is currently playing."
+      "Spotify on TV guidance: whenever the user asks to play a song, music, artist, album, or playlist on the TV (or on Spotify, e.g. 'תנגן לי את השיר X בטלוויזיה' / 'שים מוזיקה בטלוויזיה'), call `spotify_play_on_tv` directly — it wakes the TV, launches Spotify, and uses Spotify's native Autoplay for subsequent songs! Do NOT use `media_play` for songs/music (that is only for movies & TV series). Whenever the user asks to add a song to the queue / play a song next ('תוסיף לתור את X' / 'תנגן את השיר הבא X' / 'שים אחרי זה את X'), call `spotify_control` with `action='queue'` and `query='X'`. Use `spotify_control` for pause/play/next/previous/volume/shuffle/queue, and `spotify_status` to see what is currently playing.",
+      "Lyrics & ambiguous song search: 1) If the user describes a song by LYRICS or a remembered line/phrase (e.g. 'תשים את השיר ששרים בו ...' / 'יש שיר שהולך ...'), identify the exact song title + artist; if you are not 100% certain (especially Israeli or newer songs), call `web_search` with the lyric quote + 'מילים' (or 'lyrics') FIRST to find the exact song & artist! Then if 1 song is clearly the match, call `spotify_play_on_tv` (or `spotify_control` queue); if 2–4 songs could match the lyrics, call `spotify_search` with `queries: ['Song1 Artist1', 'Song2 Artist2', ...]` so Telegram shows clickable selection buttons. 2) Whenever `spotify_play_on_tv`, `spotify_control`, or `spotify_search` returns `needsChoice: true` with `options`, list the options briefly (numbered, song — artist) and tell the user to tap one of the buttons below (Telegram automatically attaches the clickable buttons!)."
     );
   }
 
@@ -463,6 +464,7 @@ export async function askGemini(
   let usedModel = candidates[modelIdx];
   let totalUsage = { promptTokenCount: 0, candidatesTokenCount: 0, totalTokenCount: 0 };
   const toolsUsed = [];
+  const uiHints = {};
 
   const MAX_TOOL_ROUNDS = 5;
   let response = null;
@@ -520,6 +522,26 @@ export async function askGemini(
     for (const call of calls) {
       toolsUsed.push(call.name);
       const result = await executeToolCall(call, chatState, senderName);
+      if (
+        (call.name === "spotify_play_on_tv" ||
+          call.name === "spotify_control" ||
+          call.name === "spotify_search") &&
+        result?.ok
+      ) {
+        if (result.needsChoice && Array.isArray(result.options) && result.options.length > 0) {
+          uiHints.spotifyChoice = {
+            mode: result.action === "queue" ? "queue" : "play",
+            isAlternative: false,
+            options: result.options.slice(0, 5),
+          };
+        } else if (Array.isArray(result.alternatives) && result.alternatives.length > 0) {
+          uiHints.spotifyChoice = {
+            mode: result.action === "queue" ? "queue" : "play",
+            isAlternative: true,
+            options: result.alternatives.slice(0, 2),
+          };
+        }
+      }
       responseParts.push({
         functionResponse: {
           name: call.name,
@@ -550,6 +572,7 @@ export async function askGemini(
     model: usedModel,
     usage: totalUsage,
     toolsUsed,
+    uiHints,
   };
 }
 

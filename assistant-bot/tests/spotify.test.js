@@ -5,12 +5,14 @@ import os from "node:os";
 import path from "node:path";
 import { selectToolsForContext } from "../src/gemini.js";
 import {
+  assessTrackAmbiguity,
   controlSpotifyPlayback,
   getSpotifyAccounts,
   getSpotifyStatus,
   isSpotifyConfigured,
   pickTvSpotifyDevice,
   playSpotifyOnTv,
+  rankSpotifyTracks,
   resetSpotifyTokenCache,
   selectBestAccountSnapshot,
 } from "../src/spotify.js";
@@ -36,6 +38,11 @@ test("selectToolsForContext routes Hebrew and English song/Spotify prompts to sp
   const queueTrack = selectToolsForContext("תוסיף לתור את השיר הללויה", emptyState);
   assert.ok(queueTrack.activeDomains.has("spotify"));
   assert.ok(queueTrack.tools.some((t) => t.name === "spotify_control"));
+
+  const lyricsPrompt = selectToolsForContext("תשים את השיר ששרים בו יש לי חדר משלי", emptyState);
+  assert.ok(lyricsPrompt.activeDomains.has("spotify"));
+  assert.ok(lyricsPrompt.tools.some((t) => t.name === "spotify_search"));
+  assert.ok(lyricsPrompt.tools.some((t) => t.name === "web_search"));
 
   const enSong = selectToolsForContext("play Bohemian Rhapsody on Spotify", emptyState);
   assert.ok(enSong.activeDomains.has("spotify"));
@@ -177,6 +184,20 @@ test("playSpotifyOnTv orchestrates TV wake, Tizen Spotify launch, search, and Sp
       );
     }
 
+    // Spotify reusable 1-song playlist for native Autoplay
+    if (u.startsWith("https://api.spotify.com/v1/me/playlists") && method === "GET") {
+      return new Response(
+        JSON.stringify({ items: [{ id: "pl-batyah-tv", name: "Batyah TV" }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (u === "https://api.spotify.com/v1/playlists/pl-batyah-tv/items" && method === "PUT") {
+      return new Response(JSON.stringify({ snapshot_id: "snap1" }), { status: 200 });
+    }
+    if (u.startsWith("https://api.spotify.com/v1/me/player/repeat") && method === "PUT") {
+      return new Response(null, { status: 204 });
+    }
+
     // Spotify devices
     if (u === "https://api.spotify.com/v1/me/player/devices") {
       return new Response(
@@ -228,7 +249,11 @@ test("playSpotifyOnTv orchestrates TV wake, Tizen Spotify launch, search, and Sp
     assert.equal(res.device.id, "tv-device-99");
     assert.equal(res.playing.uri, "spotify:track:track123");
     assert.ok(playRequestUrl.includes("device_id=tv-device-99"));
-    assert.deepEqual(playRequestBody, { uris: ["spotify:track:track123"] });
+    assert.deepEqual(playRequestBody, {
+      context_uri: "spotify:playlist:pl-batyah-tv",
+      offset: { position: 0 },
+    });
+    assert.equal(res.nativeAutoplay, true);
 
     const pauseRes = await controlSpotifyPlayback({ action: "pause" });
     assert.equal(pauseRes.ok, true);
@@ -418,4 +443,45 @@ test("multi-account Duo auto-detects which user is currently playing on the Sams
       else process.env[k] = v;
     }
   }
+});
+
+test("rankSpotifyTracks demotes Karaoke/Live variants and assessTrackAmbiguity detects multi-artist ties", () => {
+  const tracks = [
+    {
+      id: "k1",
+      name: "Hello (Karaoke Version)",
+      artists: "Karaoke Band",
+      primaryArtist: "Karaoke Band",
+      popularity: 60,
+      uri: "spotify:track:k1",
+    },
+    {
+      id: "a1",
+      name: "Hello",
+      artists: "Adele",
+      primaryArtist: "Adele",
+      popularity: 85,
+      uri: "spotify:track:a1",
+    },
+    {
+      id: "l1",
+      name: "Hello",
+      artists: "Lionel Richie",
+      primaryArtist: "Lionel Richie",
+      popularity: 80,
+      uri: "spotify:track:l1",
+    },
+  ];
+
+  // Without artist name -> Adele #1, Lionel Richie #2 (Karaoke demoted!), flagged as ambiguous
+  const rankedGeneric = rankSpotifyTracks(tracks, "Hello");
+  assert.equal(rankedGeneric[0].id, "a1");
+  assert.equal(rankedGeneric[1].id, "l1");
+  assert.equal(rankedGeneric[2].id, "k1");
+  assert.equal(assessTrackAmbiguity(rankedGeneric, "Hello").ambiguous, true);
+
+  // With artist name -> clear winner, NOT ambiguous
+  const rankedSpecific = rankSpotifyTracks(tracks, "Hello Lionel Richie");
+  assert.equal(rankedSpecific[0].id, "l1");
+  assert.equal(assessTrackAmbiguity(rankedSpecific, "Hello Lionel Richie").ambiguous, false);
 });
