@@ -45,20 +45,20 @@
 - **AI (`src/ai/`):** 3 רמות קושי (`easy`, `medium`, `hard`) בתוך Web Worker עם Watchdog Timeout (`800ms`) ו-Request Versioning (`gameId`, `actionSeq`).
 - **i18n (`src/ui/i18n/`):** עברית (RTL) ואנגלית (LTR) מובנות.
 - **בדיקות:** Vitest ליחידה + סימולציות AI vs AI.
-- **פריסה:** GitHub Pages (`.github/workflows/deploy.yml`) + הרצה מקומית (`run_game.bat` / `npm run dev`).
+- **פריסה:** GitHub Pages (דרך `.github/workflows/suno-player-pages.yml` בשורש הריפו) + הרצה מקומית (`run_game.bat` / `npm run dev`).
 
 ---
 
 ## 3. מבנה תיקיות הפרויקט
 
-- `.github/workflows/deploy.yml`
+- `../.github/workflows/suno-player-pages.yml` (workflow פריסה משותף ל-GitHub Pages בשורש הריפו)
 - `AGENTS.md`
 - `run_game.bat`
 - `docs/` (`SPEC.md`, `RULES_CLASSIC.md`, `RULES_CK.md`, `TASKS.md`, `references/`)
 - `scripts/extract_assets.py` (חיתוך והמרה של הנכסים מה-Reference ל-WebP שקופים)
 - `public/assets/` (`hero-bg.webp`, `tiles/`, `pieces/`, `board/`)
 - `src/engine/` (`types.ts`, `constants.ts`, `rng.ts`, `board.ts`, `longestRoad.ts`, `barbarians.ts`, `knights.ts`, `progressCards.ts`, `reducer.ts`, `legalActions.ts`, `invariants.ts`, `persistence.ts`)
-- `src/ai/` (`types.ts`, `sanitize.ts`, `evaluator.ts`, `easyBot.ts`, `mediumBot.ts`, `hardBot.ts`, `tradeAI.ts`, `botRunner.ts`, `worker.ts`)
+- `src/ai/` (`sanitize.ts`, `evaluator.ts`, `bots.ts`, `tradeAI.ts`, `botController.ts`, `worker.ts`)
 - `src/ui/` (`i18n/`, `audio/sfx.ts`, `screens/`, `components/`, `pieces/`)
 - `tests/` (`engine/*.test.ts`, `ai/simulation.test.ts`)
 

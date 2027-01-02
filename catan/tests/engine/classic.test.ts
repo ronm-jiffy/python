@@ -61,9 +61,29 @@ describe('Classic Catan Engine', () => {
       expect(s.activePlayerIndex).toBe(expectedOrder[step]);
       const pid = s.players[s.activePlayerIndex].id;
       const settles = getLegalActions(s, pid);
-      s = applyAction(s, settles[0]);
+      const chosen = settles[0];
+      const beforeTotal = Object.values(s.players[s.activePlayerIndex].resources).reduce(
+        (a, b) => a + b,
+        0
+      );
+      s = applyAction(s, chosen);
+      const afterTotal = Object.values(s.players[s.activePlayerIndex].resources).reduce(
+        (a, b) => a + b,
+        0
+      );
+      if (step < 3) {
+        expect(afterTotal).toBe(beforeTotal);
+        expect(s.lastYields.length).toBe(0);
+      } else if (chosen.type === 'SETUP_PLACE_SETTLEMENT') {
+        const expectedYields = s.board.vertices[chosen.vertexId].hexIds.filter(
+          (hid) => s.board.hexes[hid].terrain !== 'desert'
+        ).length;
+        expect(afterTotal - beforeTotal).toBe(expectedYields);
+        expect(s.lastYields.length).toBe(expectedYields);
+      }
       const roads = getLegalActions(s, pid);
       s = applyAction(s, roads[0]);
+      expect(s.lastYields.length).toBe(0);
       assertStateInvariants(s);
     }
     expect(s.phase).toBe('PRE_ROLL');

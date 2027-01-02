@@ -134,7 +134,10 @@ export const App: React.FC = () => {
           playSfx('barbarianMove');
         } else if (prev.barbarianPosition === 6 && next.barbarianPosition === 0 && next.barbariansAttackedOnce) {
           playSfx('barbarianAttack');
-        } else if (next.lastYields.length > 0 && action.type === 'ROLL_DICE') {
+        } else if (
+          next.lastYields.length > 0 &&
+          (action.type === 'ROLL_DICE' || action.type === 'SETUP_PLACE_SETTLEMENT')
+        ) {
           playSfx('yield');
         }
 

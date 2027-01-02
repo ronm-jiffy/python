@@ -23,6 +23,9 @@ interface HexBoardProps {
   onSelectVertex: (vertexId: string) => void;
   onSelectEdge: (edgeId: string) => void;
   onSelectHex: (hexId: string) => void;
+  onConfirmVertex?: (vertexId: string) => void;
+  onConfirmEdge?: (edgeId: string) => void;
+  onConfirmHex?: (hexId: string) => void;
   onSelectKnight: (knight: Knight, screenX: number, screenY: number) => void;
   onOpenBarbarianModal?: () => void;
 }
@@ -58,6 +61,9 @@ export const HexBoard: React.FC<HexBoardProps> = ({
   onSelectVertex,
   onSelectEdge,
   onSelectHex,
+  onConfirmVertex,
+  onConfirmEdge,
+  onConfirmHex,
   onSelectKnight,
   onOpenBarbarianModal,
 }) => {
@@ -420,9 +426,15 @@ export const HexBoard: React.FC<HexBoardProps> = ({
               return (
                 <g
                   key={hid}
-                  className={isHighlighted ? 'cursor-pointer' : undefined}
+                  className={hSet.has(hid) ? 'cursor-pointer' : undefined}
                   onClick={() => {
-                    if (isHighlighted) guardTap(() => onSelectHex(hid));
+                    if (hSet.has(hid)) guardTap(() => onSelectHex(hid));
+                  }}
+                  onDoubleClick={(ev) => {
+                    if (hSet.has(hid)) {
+                      ev.stopPropagation();
+                      guardTap(() => (onConfirmHex ?? onSelectHex)(hid));
+                    }
                   }}
                 >
                   {/* Illustrated WebP Tile Sprite */}
@@ -581,6 +593,10 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                   key={`hl-e-${eid}`}
                   className="cursor-pointer"
                   onClick={() => guardTap(() => onSelectEdge(eid))}
+                  onDoubleClick={(ev) => {
+                    ev.stopPropagation();
+                    guardTap(() => (onConfirmEdge ?? onSelectEdge)(eid));
+                  }}
                 >
                   {/* Large invisible touch hitbox */}
                   <line
@@ -624,24 +640,32 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                   : 'settlement';
               const size = b.metropolis ? 52 : b.type === 'city' ? 46 : 38;
               const metroHolder = b.metropolis ? state.metropolises[b.metropolis] : null;
-              const isHighlighted = highlightEnabled && vSet.has(vid);
+              const isTargetable = vSet.has(vid);
+              const isHighlighted = highlightEnabled && isTargetable;
+              const isPreview = previewTarget?.kind === 'vertex' && previewTarget.id === vid;
 
               return (
                 <g
                   key={`b-${vid}`}
                   transform={`translate(${v.x}, ${v.y})`}
-                  className={isHighlighted ? 'cursor-pointer' : undefined}
+                  className={isTargetable ? 'cursor-pointer' : undefined}
                   onClick={() => {
-                    if (vSet.has(vid)) guardTap(() => onSelectVertex(vid));
+                    if (isTargetable) guardTap(() => onSelectVertex(vid));
+                  }}
+                  onDoubleClick={(ev) => {
+                    if (isTargetable) {
+                      ev.stopPropagation();
+                      guardTap(() => (onConfirmVertex ?? onSelectVertex)(vid));
+                    }
                   }}
                 >
-                  {isHighlighted && (
+                  {(isHighlighted || isPreview) && (
                     <circle
-                      r="25"
-                      fill="rgba(253, 224, 71, 0.35)"
-                      stroke="#fde047"
-                      strokeWidth="3"
-                      className="animate-pulse-ring"
+                      r={isPreview ? 27 : 25}
+                      fill={isPreview ? 'rgba(251, 191, 36, 0.45)' : 'rgba(253, 224, 71, 0.35)'}
+                      stroke={isPreview ? '#f59e0b' : '#fde047'}
+                      strokeWidth={isPreview ? 3.5 : 3}
+                      className={isPreview ? undefined : 'animate-pulse-ring'}
                     />
                   )}
                   <image
@@ -699,6 +723,12 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                       }
                     })
                   }
+                  onDoubleClick={(ev) => {
+                    if (isTargetableVertex) {
+                      ev.stopPropagation();
+                      guardTap(() => (onConfirmVertex ?? onSelectVertex)(k.vertexId));
+                    }
+                  }}
                 >
                   {(isActionable || isTargetableVertex) && highlightEnabled && (
                     <circle
@@ -752,6 +782,10 @@ export const HexBoard: React.FC<HexBoardProps> = ({
                   transform={`translate(${v.x}, ${v.y})`}
                   className="cursor-pointer"
                   onClick={() => guardTap(() => onSelectVertex(vid))}
+                  onDoubleClick={(ev) => {
+                    ev.stopPropagation();
+                    guardTap(() => (onConfirmVertex ?? onSelectVertex)(vid));
+                  }}
                 >
                   {/* Generous 44px touch hitbox */}
                   <circle r="22" fill="transparent" />

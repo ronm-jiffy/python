@@ -835,12 +835,21 @@ export function applyAction(prevState: GameState, action: GameAction): GameState
       );
 
       // Second round yields 1 RESOURCE (never commodities!) from each adjacent non-desert hex
+      state.lastYields = [];
       if (isSecondRound) {
         const v = state.board.vertices[action.vertexId];
         for (const hid of v.hexIds) {
           const res = TERRAIN_TO_RESOURCE[state.board.hexes[hid].terrain];
           if (res) {
-            transferBankToPlayer(state, activePlayer.id, res, 1);
+            const got = transferBankToPlayer(state, activePlayer.id, res, 1);
+            if (got > 0) {
+              state.lastYields.push({
+                hexId: hid,
+                playerId: activePlayer.id,
+                card: res,
+                amount: got,
+              });
+            }
           }
         }
       }
@@ -863,6 +872,7 @@ export function applyAction(prevState: GameState, action: GameAction): GameState
       }
       state.board.roads[action.edgeId] = activePlayer.id;
       state.setupLastVertexId = null;
+      state.lastYields = [];
       state.setupStep += 1;
 
       const numPlayers = state.players.length;

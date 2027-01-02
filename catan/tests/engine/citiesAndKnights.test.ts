@@ -55,9 +55,32 @@ describe('Cities & Knights Engine', () => {
   });
 
   it('grants 1 settlement + 1 city in setup, with ONLY resources (no commodities) from 2nd placement', () => {
-    const s = finishSetup(createInitialGameState(makeCKConfig(11)));
+    let s = createInitialGameState(makeCKConfig(11));
+    const secondCityByPlayer: Record<string, string> = {};
+    let step = 0;
+    while (s.phase === 'SETUP_PLACE_SETTLEMENT' || s.phase === 'SETUP_PLACE_ROAD') {
+      const activeId = s.players[s.activePlayerIndex].id;
+      const chosen = getLegalActions(s, activeId)[0];
+      if (chosen.type === 'SETUP_PLACE_SETTLEMENT' && s.setupStep >= s.players.length) {
+        secondCityByPlayer[activeId] = chosen.vertexId;
+      }
+      s = applyAction(s, chosen);
+      if (chosen.type === 'SETUP_PLACE_SETTLEMENT' && step >= s.players.length * 2) {
+        const expectedYields = s.board.vertices[chosen.vertexId].hexIds.filter(
+          (hid) => s.board.hexes[hid].terrain !== 'desert'
+        ).length;
+        expect(s.lastYields.length).toBe(expectedYields);
+      }
+      assertStateInvariants(s);
+      step += 1;
+    }
     for (const p of s.players) {
       expect(p.commodities).toEqual({ cloth: 0, coin: 0, paper: 0 });
+      const totalRes = Object.values(p.resources).reduce((a, b) => a + b, 0);
+      const expectedYields = s.board.vertices[secondCityByPlayer[p.id]].hexIds.filter(
+        (hid) => s.board.hexes[hid].terrain !== 'desert'
+      ).length;
+      expect(totalRes).toBe(expectedYields);
       expect(calculatePlayerVP(s, p.id)).toBe(3); // 1 settlement + 1 city
     }
   });

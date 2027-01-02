@@ -42,5 +42,10 @@
 - [x] HUD עליון ותחתון מותאמי מובייל (Portrait/Landscape) ודסקטופ + Tap-to-Preview + Action Feed + Undo
 - [x] Modals: TradeModal (כולל סחר נכנס מבוט), CityFlipChart, KnightPopover, RulesModal (5 טאבים + חיפוש), SettingsModal, VictoryScreen
 - [x] Web Audio SFX (6 אירועים), Auto-Save + Export/Import JSON, ErrorBoundary, קיצורי מקלדת
-- [x] PWA Manifest + Service Worker + אייקונים + GitHub Actions CI/CD + `run_game.bat`
+- [x] PWA Manifest + Service Worker + אייקונים + GitHub Actions CI/CD (דרך `../.github/workflows/suno-player-pages.yml` בשורש הריפו) + `run_game.bat`
 - [x] בדיקת צילומי מסך Visual QA (390×844, 844×390, 1440×900, HE/EN)
+
+## שיפורי UX, לוח וחוקים (Post-M6)
+- [x] יד קלפים מאוירת ומוגדלת (`PlayerCardHand` ב-`src/ui/components/PlayerCardHand.tsx`) למשאבים, סחורות וקלפי פיתוח
+- [x] אישור פעולות לוח בלחיצה כפולה (Double-click board confirmation ב-`HexBoard` / `GameScreen`) בנוסף ל-Tap-to-Preview
+- [x] חלוקת משאבי פתיחה אוטומטית בהצבת הכפר/עיר השנייה בשלב ה-Setup + אפקט סאונד (SFX) ובדיקות יחידה ב-Classic וב-C&K

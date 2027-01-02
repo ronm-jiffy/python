@@ -76,6 +76,7 @@ import { playSfx } from '../audio/sfx';
 import { CARD_COLORS, CARD_EMOJI, TRANSLATIONS, type Lang } from '../i18n/translations';
 import { CityFlipChartModal } from '../components/CityFlipChartModal';
 import { HexBoard, type BoardHighlights } from '../components/HexBoard';
+import { PlayerCardHand } from '../components/PlayerCardHand';
 import { TradeModal } from '../components/TradeModal';
 
 interface GameScreenProps {
@@ -128,6 +129,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
     kind: 'vertex' | 'edge' | 'hex';
     id: string;
   } | null>(null);
+  const lastCommitRef = useRef<{ actionSeq: number; kind: string; id: string } | null>(null);
 
   const [showBuildDrawer, setShowBuildDrawer] = useState(false);
   const [showCardsDrawer, setShowCardsDrawer] = useState(false);
@@ -399,6 +401,15 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
   // Execute confirmed board tap
   const commitBoardSelection = (kind: 'vertex' | 'edge' | 'hex', id: string) => {
+    if (
+      lastCommitRef.current &&
+      lastCommitRef.current.actionSeq === state.actionSeq &&
+      lastCommitRef.current.kind === kind &&
+      lastCommitRef.current.id === id
+    ) {
+      return;
+    }
+    lastCommitRef.current = { actionSeq: state.actionSeq, kind, id };
     setPreviewTarget(null);
 
     if (pendingHead) {
@@ -816,6 +827,9 @@ export const GameScreen: React.FC<GameScreenProps> = ({
           onSelectVertex={(vid) => handleBoardTap('vertex', vid)}
           onSelectEdge={(eid) => handleBoardTap('edge', eid)}
           onSelectHex={(hid) => handleBoardTap('hex', hid)}
+          onConfirmVertex={(vid) => commitBoardSelection('vertex', vid)}
+          onConfirmEdge={(eid) => commitBoardSelection('edge', eid)}
+          onConfirmHex={(hid) => commitBoardSelection('hex', hid)}
           onSelectKnight={handleKnightClick}
           onOpenBarbarianModal={() => setShowBarbarianModal(true)}
         />
@@ -1123,7 +1137,7 @@ export const GameScreen: React.FC<GameScreenProps> = ({
 
           {/* Expandable Cards Drawer (Classic Dev Cards or C&K Progress Cards) */}
           {showCardsDrawer && (
-            <div className="flex max-h-40 gap-2 overflow-x-auto rounded-xl border border-white/10 bg-slate-900/95 p-2 text-xs">
+            <div className="flex max-h-52 gap-2.5 overflow-x-auto rounded-xl border border-amber-300/20 bg-slate-900/95 p-2.5 text-xs">
               {isCK ? (
                 hudPlayer.progressCards.length === 0 ? (
                   <span className="p-2 text-slate-400">—</span>
@@ -1131,22 +1145,52 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                   hudPlayer.progressCards.map((c) => {
                     const playable = isHumanTurnToAct && canPlayProgressCard(state, hudPlayer.id, c);
                     const info = t.progressCards[c.type];
+                    const deckStyle =
+                      c.deck === 'trade'
+                        ? {
+                            header: 'bg-amber-500 text-slate-950',
+                            border: 'border-amber-300/80',
+                            icon: '🟡',
+                          }
+                        : c.deck === 'politics'
+                          ? {
+                              header: 'bg-sky-500 text-slate-950',
+                              border: 'border-sky-300/80',
+                              icon: '🔵',
+                            }
+                          : {
+                              header: 'bg-emerald-500 text-slate-950',
+                              border: 'border-emerald-300/80',
+                              icon: '🟢',
+                            };
                     return (
                       <div
                         key={c.id}
-                        className="flex w-44 shrink-0 flex-col justify-between rounded-xl border border-white/15 bg-white/5 p-2"
+                        className={`flex w-40 shrink-0 flex-col justify-between overflow-hidden rounded-xl border-2 bg-[#f8efd8] text-slate-900 shadow-lg ${deckStyle.border}`}
                       >
                         <div>
-                          <div className="font-bold text-amber-200">{info.name}</div>
-                          <p className="mt-0.5 text-[10px] leading-snug text-slate-300">{info.desc}</p>
+                          <div
+                            className={`flex items-center justify-between px-2 py-1 text-[10px] font-black uppercase tracking-wide ${deckStyle.header}`}
+                          >
+                            <span>{t.tracks[c.deck]}</span>
+                            <span>{deckStyle.icon}</span>
+                          </div>
+                          <div className="p-2">
+                            <div className="text-xs font-extrabold text-amber-950">{info.name}</div>
+                            <p className="mt-1 text-[10px] leading-snug text-stone-700">
+                              {info.desc}
+                            </p>
+                          </div>
                         </div>
-                        <button
-                          disabled={!playable}
-                          onClick={() => startPlayProgressCard(c)}
-                          className="mt-2 rounded-lg bg-amber-500 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-35"
-                        >
-                          {t.playCard}
-                        </button>
+                        <div className="p-2 pt-0">
+                          <button
+                            disabled={!playable}
+                            onClick={() => startPlayProgressCard(c)}
+                            className="w-full rounded-lg bg-amber-600 py-1.5 text-[11px] font-extrabold text-white shadow hover:bg-amber-500 disabled:bg-stone-400 disabled:opacity-50"
+                          >
+                            {t.playCard}
+                          </button>
+                        </div>
                       </div>
                     );
                   })
@@ -1164,40 +1208,64 @@ export const GameScreen: React.FC<GameScreenProps> = ({
                     !hudPlayer.playedClassicDevThisTurn &&
                     c.boughtTurn < state.turnNumber &&
                     (state.phase === 'MAIN' || c.type === 'knight');
+                  const headerBg =
+                    c.type === 'knight'
+                      ? 'bg-rose-700 text-rose-50'
+                      : c.type === 'victory_point'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-indigo-700 text-indigo-50';
                   return (
                     <div
                       key={c.id}
-                      className="flex w-44 shrink-0 flex-col justify-between rounded-xl border border-white/15 bg-white/5 p-2"
+                      className="flex w-40 shrink-0 flex-col justify-between overflow-hidden rounded-xl border-2 border-[#f3e2bc] bg-[#f8efd8] text-slate-900 shadow-lg"
                     >
                       <div>
-                        <div className="font-bold text-amber-200">{info.name}</div>
-                        <p className="mt-0.5 text-[10px] leading-snug text-slate-300">{info.desc}</p>
+                        <div
+                          className={`flex items-center justify-between px-2 py-1 text-[10px] font-black ${headerBg}`}
+                        >
+                          <span>{t.devCard}</span>
+                          <span>
+                            {c.type === 'knight' ? '⚔️' : c.type === 'victory_point' ? '★' : '✨'}
+                          </span>
+                        </div>
+                        <div className="p-2">
+                          <div className="text-xs font-extrabold text-amber-950">{info.name}</div>
+                          <p className="mt-1 text-[10px] leading-snug text-stone-700">
+                            {info.desc}
+                          </p>
+                        </div>
                       </div>
                       {c.type !== 'victory_point' && (
-                        <button
-                          disabled={!playable}
-                          onClick={() => {
-                            setShowCardsDrawer(false);
-                            if (c.type === 'monopoly') {
-                              setCardParamModal({ kind: 'classic_monopoly', cardId: c.id });
-                            } else if (c.type === 'year_of_plenty') {
-                              setCardParamModal({
-                                kind: 'classic_yop',
-                                cardId: c.id,
-                                r1: 'wheat',
-                                r2: 'ore',
-                              });
-                            } else {
-                              dispatchWithSfx(
-                                { type: 'PLAY_CLASSIC_DEV_CARD', playerId: hudPlayer.id, cardId: c.id },
-                                true
-                              );
-                            }
-                          }}
-                          className="mt-2 rounded-lg bg-amber-500 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-35"
-                        >
-                          {t.playCard}
-                        </button>
+                        <div className="p-2 pt-0">
+                          <button
+                            disabled={!playable}
+                            onClick={() => {
+                              setShowCardsDrawer(false);
+                              if (c.type === 'monopoly') {
+                                setCardParamModal({ kind: 'classic_monopoly', cardId: c.id });
+                              } else if (c.type === 'year_of_plenty') {
+                                setCardParamModal({
+                                  kind: 'classic_yop',
+                                  cardId: c.id,
+                                  r1: 'wheat',
+                                  r2: 'ore',
+                                });
+                              } else {
+                                dispatchWithSfx(
+                                  {
+                                    type: 'PLAY_CLASSIC_DEV_CARD',
+                                    playerId: hudPlayer.id,
+                                    cardId: c.id,
+                                  },
+                                  true
+                                );
+                              }
+                            }}
+                            className="w-full rounded-lg bg-amber-600 py-1.5 text-[11px] font-extrabold text-white shadow hover:bg-amber-500 disabled:bg-stone-400 disabled:opacity-50"
+                          >
+                            {t.playCard}
+                          </button>
+                        </div>
                       )}
                     </div>
                   );
@@ -1206,36 +1274,13 @@ export const GameScreen: React.FC<GameScreenProps> = ({
             </div>
           )}
 
-          {/* Row 1: Compact Resource (5) + Commodity (3) Strip — fits cleanly in 390px without scrollbar! */}
-          <div className="flex items-center justify-center gap-0.5 sm:gap-1.5">
-            {RESOURCES.map((r) => (
-              <div
-                key={r}
-                title={t.cardNames[r]}
-                style={{ borderColor: `${CARD_COLORS[r]}88` }}
-                className="flex flex-1 items-center justify-center gap-0.5 rounded-lg border bg-white/5 px-1 py-1 text-[11px] font-extrabold sm:flex-initial sm:gap-1 sm:px-2 sm:text-xs"
-              >
-                <span className="text-xs sm:text-sm">{CARD_EMOJI[r]}</span>
-                <span className="font-mono text-white">{hudPlayer.resources[r]}</span>
-              </div>
-            ))}
-            {isCK && (
-              <>
-                <div className="mx-0.5 h-5 w-px shrink-0 bg-white/25" />
-                {COMMODITIES.map((c) => (
-                  <div
-                    key={c}
-                    title={t.cardNames[c]}
-                    style={{ borderColor: `${CARD_COLORS[c]}88` }}
-                    className="flex flex-1 items-center justify-center gap-0.5 rounded-lg border bg-amber-500/10 px-1 py-1 text-[11px] font-extrabold sm:flex-initial sm:gap-1 sm:px-2 sm:text-xs"
-                  >
-                    <span className="text-xs sm:text-sm">{CARD_EMOJI[c]}</span>
-                    <span className="font-mono text-amber-200">{hudPlayer.commodities[c]}</span>
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
+          {/* Row 1: Illustrated Catan Resource (5) + Commodity (3) Cards */}
+          <PlayerCardHand
+            resources={hudPlayer.resources}
+            commodities={hudPlayer.commodities}
+            isCK={isCK}
+            cardNames={t.cardNames}
+          />
 
           {/* Row 2: Quick Action Buttons */}
           <div className="flex items-center justify-between gap-1.5">

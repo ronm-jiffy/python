@@ -76,3 +76,32 @@
   transform-origin: center;
   animation: pulseRing 1.3s ease-in-out infinite;
 }
+
+@keyframes cardGainPop {
+  0% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.85);
+  }
+  35% {
+    transform: translateY(-8px) scale(1.07);
+    box-shadow: 0 0 18px 4px rgba(251, 191, 36, 0.85);
+  }
+  100% {
+    transform: translateY(0) scale(1);
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.animate-card-gain {
+  animation: cardGainPop 0.75s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Keep vertical cards compact on ultra-short mobile landscape (e.g., 844x390) */
+@media (max-height: 500px) {
+  .hand-card-wrap {
+    height: 52px !important;
+  }
+  .hand-card-label {
+    display: none;
+  }
+}
